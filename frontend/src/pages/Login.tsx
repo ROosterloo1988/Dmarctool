@@ -1,14 +1,17 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
+import { BRAND, pageTitle } from "../brand";
+import { Wordmark } from "../components/Logo";
 
 const MESSAGES: Record<string, string> = {
   signin_failed: "Signing in with Microsoft failed. Please try again.",
-  no_access: "Your account has no access to the DMARC portal. Ask IT to add you to the DMARC Admin or Viewer group.",
-  session_revoked: "Your access to the DMARC portal was withdrawn or your account was disabled.",
+  no_access: `Your account has no access to ${BRAND.name}. Ask IT to add you to the DMARC Admin or Viewer group.`,
+  session_revoked: `Your access to ${BRAND.name} was withdrawn or your account was disabled.`,
 };
 
 export function Login() {
+  useEffect(() => { document.title = pageTitle("Sign in"); }, []);
   const params = new URLSearchParams(location.search);
   const { data: cfg } = useQuery({ queryKey: ["auth-config"], queryFn: () => api<{ oidc: boolean; local: boolean }>("/auth/config") });
   const [user, setUser] = useState("");
@@ -36,8 +39,8 @@ export function Login() {
   return (
     <div className="login">
       <div className="card login-card">
-        <h1>DMARC Portal</h1>
-        <p className="muted" style={{ margin: 0 }}>Reports, sending sources and DNS status for our mail domains.</p>
+        <div className="login-brand"><Wordmark size={44} tagline /></div>
+        <p className="muted" style={{ margin: 0 }}>Reports, sending sources and DNS status for your mail domains.</p>
         {params.get("logged_out") && <div className="alert alert-good">You have been signed out.</div>}
         {err && <div className="alert alert-critical" role="alert">{err}</div>}
         {cfg?.oidc && <a className="btn btn-primary" href={ssoHref}>Sign in with Microsoft</a>}

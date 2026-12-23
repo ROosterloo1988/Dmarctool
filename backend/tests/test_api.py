@@ -102,6 +102,10 @@ def test_health_and_unauthenticated(api_settings, sessions, tmp_path):
         assert h in r.headers
 
 
+def test_app_carries_the_product_name(app):
+    assert app.title == "Signet – DMARC monitoring & enforcement"
+
+
 def test_secret_key_required(settings, sessions):
     with pytest.raises(RuntimeError, match="SECRET_KEY"):
         create_app(settings, sessions)
@@ -450,7 +454,7 @@ def test_notifications_api(app, admin, viewer, session, mailbox_factory, fake_gr
     app.state.mailbox_factory = mailbox_factory
     r = admin.post("/api/notifications/test")
     assert r.json() == {"sent_to": ["it@example.com", "ciso@example.com"]}
-    assert fake_graph.sent[0]["message"]["subject"] == "Test notification from the DMARC portal"
+    assert fake_graph.sent[0]["message"]["subject"] == "Signet: Test notification"
     items = admin.get("/api/notifications").json()["items"]
     assert items[0]["kind"] == "test" and items[0]["sent_at"]
     assert viewer.get("/api/notifications").status_code == 403

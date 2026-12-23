@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
+from dmarc.branding import FULL_NAME
 from dmarc.config import Settings, get_settings
 from dmarc.db.session import get_engine
 
@@ -36,7 +37,7 @@ def create_app(settings: Settings | None = None, sessions: sessionmaker[Session]
     if s.secret_key is None or len(s.secret_key.get_secret_value()) < 32:
         raise RuntimeError("DMARC_SECRET_KEY must be set to a random value of at least 32 characters")
 
-    app = FastAPI(title="DMARC reporting", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title=FULL_NAME, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = s
     app.state.sessions = sessions or sessionmaker(bind=get_engine(s.database_url), expire_on_commit=False)
     auth.validate_oidc_settings(s)

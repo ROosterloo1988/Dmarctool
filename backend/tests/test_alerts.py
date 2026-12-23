@@ -64,7 +64,8 @@ def test_dns_warnings_go_to_digest_once(setup, session, settings, mailbox_factor
     assert r["created"] == 0 and r["digest_sent"] == 2
     [mail] = fake_graph.sent
     msg = mail["message"]
-    assert msg["subject"] == "DMARC daily summary: 2 item(s)"
+    assert msg["subject"] == "Signet: DMARC daily summary: 2 item(s)"
+    assert "Sent by Signet – DMARC monitoring &amp; enforcement" in msg["body"]["content"]
     assert [x["emailAddress"]["address"] for x in msg["toRecipients"]] == ["it@example.com", "security@example.com"]
     assert "selector1._domainkey.example.com" in msg["body"]["content"]
     assert "http://localhost:8080/dns" in msg["body"]["content"]
@@ -82,7 +83,7 @@ def test_dns_error_is_sent_immediately_and_resolution_reported(setup, session, s
     r = run_alerts(session, mailbox_factory, settings, T0 + timedelta(minutes=31))
     assert r["immediate_sent"] == 1
     [mail] = fake_graph.sent
-    assert mail["message"]["subject"].startswith("DNS problem for example.com: There are 2 DMARC records")
+    assert mail["message"]["subject"].startswith("Signet: DNS problem for example.com: There are 2 DMARC records")
     assert "Remove all but one" in mail["message"]["body"]["content"]
 
     # Still broken an hour later: not sent again.
@@ -94,7 +95,7 @@ def test_dns_error_is_sent_immediately_and_resolution_reported(setup, session, s
     run_dns_checks(session, settings, setup, T0 + timedelta(hours=1, minutes=10))
     run_alerts(session, mailbox_factory, settings, T0 + timedelta(hours=1, minutes=11))
     digest = fake_graph.sent[-1]["message"]
-    assert digest["subject"].startswith("DMARC daily summary")
+    assert digest["subject"].startswith("Signet: DMARC daily summary")
     assert "Resolved for example.com: dmarc.multiple" in digest["body"]["content"]
 
 
@@ -160,7 +161,7 @@ def test_render_escapes_html():
                       immediate=False, created_at=T0)
     subject, body, text = render([ev], True, "https://portal")
     assert "<script>" not in body and "&lt;script&gt;" in body and "a &amp; b" in body and "&quot;y" in body
-    assert subject == "DMARC daily summary: 1 item(s)" and "<script>" in text
+    assert subject == "Signet: DMARC daily summary: 1 item(s)" and "<script>" in text
 
 
 def test_worker_runs_alerts_job(setup, engine, settings, mailbox_factory, fake_dns):

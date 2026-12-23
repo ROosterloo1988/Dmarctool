@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { refreshCsrf } from "../api";
+import { BRAND } from "../brand";
 import { useApp } from "../context";
 import { AUTH_CHANNEL, reauthCancelled, reauthSucceeded, subscribe, type SessionProblem } from "../session";
 
@@ -40,7 +41,7 @@ export function SessionDialog() {
       <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="session-title">
         <div className="card modal">
           <h2 id="session-title">Access withdrawn</h2>
-          <p>Your access to the DMARC portal has been withdrawn or your account was disabled.
+          <p>Your access to {BRAND.name} has been withdrawn or your account was disabled.
             Contact an administrator if you think this is a mistake.</p>
           <div className="row"><a className="btn btn-primary" href="/login?error=session_revoked">Go to the sign-in page</a></div>
         </div>
