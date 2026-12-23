@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from dmarc.branding import PRODUCT_NAME
 from dmarc.config import Settings
 from dmarc.db.models import User
 
@@ -147,7 +148,7 @@ def upsert_entra_user(db: Session, claims: dict, settings: Settings) -> tuple[Us
     if claims.get("tid") != tenant:
         raise deny("other_tenant", "account from another tenant")
     if user is not None and not user.active:
-        raise deny("disabled", "account disabled in the DMARC portal")
+        raise deny("disabled", f"account disabled in {PRODUCT_NAME}")
     role = role_from_claims(claims, settings)
     if role is None:
         raise deny("no_role", "no DMARC role assigned to this account")
