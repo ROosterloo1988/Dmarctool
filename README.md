@@ -15,7 +15,20 @@ in PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naa
 > **Versie:** zie [CHANGELOG.md](CHANGELOG.md). Updaten gaat met `sudo signet update`
 > ([docs/updaten.md](docs/updaten.md)).
 
-## Installatie (Docker-host in Azure)
+## Installatie
+
+Er zijn twee manieren om Signet in Azure te draaien. Beide werken zonder secrets op de server,
+met managed identities.
+
+| | Docker-host (VM) | Azure Container Apps |
+|---|---|---|
+| Wat draait er | Eén VM met Docker Compose: API, worker, PostgreSQL en backups | `signet-api`, `signet-worker` en Azure Database for PostgreSQL |
+| Handleiding | Hieronder | [docs/azure-container-apps.md](docs/azure-container-apps.md) |
+| Updaten | `sudo signet update` op de VM | `deploy/azure/update.sh` in Cloud Shell |
+| Backups | Dagelijkse dump op de VM (`backup.sh`) | Automatisch door Azure, terugzetten naar elk moment |
+| Beheer van het OS | Zelf (patches, Docker) | Door Azure |
+
+### Docker-host in Azure
 
 0. **Code ophalen,** als gewone gebruiker (niet als root), op de nieuwste release:
    ```bash
@@ -66,10 +79,10 @@ in PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naa
 5. **Inloggen:** open https://dmarc.example.com en kies **Sign in with
    Microsoft**. Daarna, onder **Settings**:
    - het domein toevoegen;
-   - onder **Microsoft 365 connection**: tenant ID, client ID en client secret. Het secret
-     wordt versleuteld opgeslagen en is daarna niet meer zichtbaar;
    - het mailboxadres instellen;
-   - **Test connection** kiezen.
+   - onder **Microsoft 365 connection** controleren dat de methode *managed identity* is (uit
+     stap 2), en **Test connection** kiezen. Een client secret is alleen nodig als je geen
+     managed identity gebruikt ([docs/app-registratie.md §1](docs/app-registratie.md)).
 6. **Meldingen instellen:** ga in de UI naar **Settings → Notifications**, vul daar de
    ontvangers in en kies **Send test mail**.
 7. **Mailbox testen:**
@@ -484,11 +497,13 @@ nooit de productiedatabase.
 | `dmarc ruf-purge-bodies [--yes]` | De bewaarde body van alle RUF-rapporten verwijderen; headers blijven |
 | `dmarc settings [set\|reset] [key] [value]` | Instellingen tonen of wijzigen (mailbox, mappen, interval) |
 | `dmarc graph-check [--other-mailbox x]` | Mailboxkoppeling en mailboxrechten stap voor stap controleren (elke authenticatiemethode) |
-| `dmarc identity-check [--other-mailbox x]` | Beide managed identities testen: IMDS, mailbox, beperking, portal-identity en federated credential; toont nooit tokens |
+| `dmarc identity-check [--other-mailbox x]` | De managed identities testen: IMDS of Container Apps, database, mailbox, beperking, portal-identity en federated credential; toont nooit tokens |
 | `dmarc fetch` | Eén keer direct mail ophalen, buiten de worker om |
 | `dmarc queue fetch\|enrich\|dnscheck\|geoip\|purge\|alerts` | De draaiende worker vragen om een job direct uit te voeren |
 | `dmarc worker` | De worker starten (doet de `worker`-container) |
 | `dmarc worker-health` | Healthcheck: exit 0 als de worker recent actief was (zie docs/bewaking.md) |
+| `dmarc worker --health-port 8081` | De worker, met een HTTP-healthcheck op `/healthz` (voor Container Apps) |
+| `dmarc migrate --create-database` | Eerst de database aanmaken als die nog niet bestaat (Azure: de identity wordt eigenaar) |
 | `dmarc dns-check [--domain x --selector s]` | DNS-controle van alle domeinen, of ad hoc van één domein |
 | `dmarc enrich [--reassign]` | PTR/ASN ophalen, bronnen toekennen, dagtotalen herberekenen |
 | `dmarc geoip-update` | DB-IP Lite direct downloaden |

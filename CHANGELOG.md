@@ -9,6 +9,33 @@ MINOR bij nieuwe functies, PATCH bij reparaties.
 elke versie onder **Actie nodig** wat de beheerder zelf moet doen (nieuwe `.env`-variabelen,
 stappen in Entra ID of Exchange), of "Geen".
 
+## [1.3.0] - 2026-12-23
+
+### Actie nodig
+- Geen voor een bestaande VM-installatie: alles blijft werken zoals het was.
+- Nieuw: Signet kan ook in **Azure Container Apps** draaien. Wil je dat, volg dan
+  docs/azure-container-apps.md (ook voor een overstap vanaf de VM).
+
+### Toegevoegd
+- Installatie in Azure Container Apps met een Bicep-template (`deploy/azure`): drie managed
+  identities, Azure Database for PostgreSQL met alleen Entra-login, een interne Container
+  Apps-omgeving achter de Application Gateway, een migratiejob, en `deploy/azure/update.sh` voor
+  updates. Handleiding: docs/azure-container-apps.md.
+- Database zonder wachtwoord: `DMARC_DATABASE_AUTH=managed_identity` gebruikt bij elke nieuwe
+  verbinding een Entra-token als wachtwoord.
+- `dmarc migrate --create-database`: maakt de database aan als die nog niet bestaat.
+- `dmarc worker --health-port`: een HTTP-healthcheck op de hartslag van de worker, voor
+  platforms zonder exec-healthchecks.
+- `dmarc identity-check` werkt ook in Container Apps en controleert de database-identity.
+- CI bouwt en lint de Bicep-template en controleert het updatescript met shellcheck.
+
+### Gewijzigd
+- Settings → About toont het updatecommando dat past bij de installatie (`DMARC_DEPLOYMENT`).
+- De worker haalt de GeoIP-database elk uur opnieuw op zolang die ontbreekt (bijvoorbeeld na een
+  herstart van een container), in plaats van pas de volgende dag.
+- README: stap 5 van de installatie noemde nog een client secret; met managed identity is dat
+  niet nodig.
+
 ## [1.2.1] - 2026-12-23
 
 ### Actie nodig
