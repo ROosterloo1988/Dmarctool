@@ -1,0 +1,642 @@
+#!/usr/bin/env python3
+"""signet: update, check and roll back a Signet installation (runs on the host, not in a container).
+
+    signet version                     installed version
+    signet status                      versions, containers, last backup and last update
+    signet update [--yes]              update to the latest release
+    signet update --check              only report whether an update is available (exit code 10 if so)
+    signet update --version vX.Y.Z     update to that release
+    signet rollback [--yes]            back to the version before the last update
+
+Installed as /usr/local/bin/signet by scripts/install-signet; settings in /etc/signet.conf.
+See docs/updaten.md. Python 3 standard library only.
+
+What this script never does: change .env, secrets/, backups/ or the Docker volumes; run a script
+it downloaded; give a container access to the Docker socket.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CONF_FILE = "/etc/signet.conf"
+IMAGE = "dmarc-app"
+ROLLBACK_TAG = f"{IMAGE}:rollback"
+VERSION_LABEL = "org.opencontainers.image.version"
+SEMVER = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+ENV_KEY = re.compile(r"^\s*#?\s*([A-Z][A-Z0-9_]*)=")
+ENV_SET = re.compile(r"^\s*([A-Z][A-Z0-9_]*)=")
+KEEP_IMAGES = 3
+
+# Exit codes
+OK, FAILED, ROLLED_BACK, ROLLBACK_FAILED, UPDATE_AVAILABLE = 0, 1, 2, 3, 10
+
+
+class Abort(Exception):
+    """Stop; nothing has been changed (or everything has been put back)."""
+
+    def __init__(self, message: str, code: int = FAILED):
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------------------
+
+@dataclass
+class Config:
+    dir: Path
+    repo: str = "ROosterloo1988/Dmarctool"
+    source: str = "build"  # build | ghcr
+    verify_tags: bool = False
+    health_timeout: int = 240
+    min_free_gb: float = 3.0
+    state_dir: Path = Path("/var/lib/signet")
+    log_file: Path = Path("/var/log/signet/update.log")
+    lock_file: Path = Path("/run/lock/signet.lock")
+    installed_script: Path = Path("/usr/local/bin/signet")
+
+    @classmethod
+    def load(cls, path: str = CONF_FILE) -> Config:
+        values: dict[str, str] = {}
+        try:
+            for line in Path(path).read_text().splitlines():
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    values[k.strip()] = v.strip().strip('"').strip("'")
+        except FileNotFoundError:
+            raise Abort(f"{path} not found: run scripts/install-signet from the Signet directory first") from None
+        if "SIGNET_DIR" not in values:
+            raise Abort(f"SIGNET_DIR is missing in {path}")
+        c = cls(dir=Path(values["SIGNET_DIR"]))
+        c.repo = values.get("SIGNET_REPO", c.repo)
+        c.source = values.get("SIGNET_SOURCE", c.source)
+        c.verify_tags = values.get("SIGNET_VERIFY_TAGS", "false").lower() in ("1", "true", "yes")
+        c.health_timeout = int(values.get("SIGNET_HEALTH_TIMEOUT", c.health_timeout))
+        c.min_free_gb = float(values.get("SIGNET_MIN_FREE_GB", c.min_free_gb))
+        if c.source not in ("build", "ghcr"):
+            raise Abort("SIGNET_SOURCE must be 'build' or 'ghcr'")
+        if not re.match(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", c.repo):
+            raise Abort("SIGNET_REPO must look like owner/name")
+        return c
+
+
+# ---------------------------------------------------------------------------------------
+# Running commands (replaced by a fake in the tests)
+# ---------------------------------------------------------------------------------------
+
+@dataclass
+class Result:
+    code: int
+    out: str = ""
+    err: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.code == 0
+
+
+class Runner:
+    def run(self, args: list[str], cwd: Path | None = None, timeout: float | None = 3600,
+            env: dict[str, str] | None = None) -> Result:
+        try:
+            p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                               env={**os.environ, **(env or {})})
+        except FileNotFoundError:
+            return Result(127, "", f"{args[0]}: command not found")
+        except subprocess.TimeoutExpired:
+            return Result(124, "", f"{' '.join(args[:3])}: timed out")
+        return Result(p.returncode, p.stdout, p.stderr)
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def free_bytes(self, path: Path) -> int:
+        return shutil.disk_usage(path).free
+
+
+class Console:
+    def __init__(self, log_file: Path | None, assume_yes: bool = False, interactive: bool | None = None):
+        self.log_file = log_file
+        self.assume_yes = assume_yes
+        self.interactive = sys.stdin.isatty() if interactive is None else interactive
+
+    def say(self, text: str = "") -> None:
+        print(text, flush=True)
+        self.log(text)
+
+    def log(self, text: str) -> None:
+        if not self.log_file or not text:
+            return
+        try:
+            self.log_file.parent.mkdir(parents=True, exist_ok=True)
+            stamp = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with self.log_file.open("a") as f:
+                for line in text.splitlines():
+                    f.write(f"{stamp} {line}\n")
+        except OSError:
+            pass
+
+    def confirm(self, question: str) -> bool:
+        if self.assume_yes:
+            self.log(f"{question} yes (--yes)")
+            return True
+        if not self.interactive:
+            raise Abort("no terminal to confirm on: run again with --yes to continue without asking")
+        answer = input(f"{question} [y/N] ").strip().lower()
+        self.log(f"{question} {answer or 'no'}")
+        return answer in ("y", "yes", "j", "ja")
+
+
+# ---------------------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------------------
+
+def parse_tag(tag: str) -> tuple[int, int, int] | None:
+    m = SEMVER.match(tag.strip())
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def changelog_sections(text: str, after: str | None, upto: str) -> str:
+    """The CHANGELOG sections for versions newer than ``after`` up to and including ``upto``."""
+    lo = parse_tag(after) if after else None
+    hi = parse_tag(upto)
+    out, keep = [], False
+    for line in text.splitlines():
+        m = re.match(r"^## \[(\d+\.\d+\.\d+)\]", line)
+        if m:
+            v = parse_tag("v" + m[1])
+            keep = v is not None and v <= hi and (lo is None or v > lo)
+        elif line.startswith("## "):
+            keep = False
+        if keep:
+            out.append(line)
+    return CONTROL.sub("", "\n".join(out)).strip()
+
+
+def env_keys(text: str, include_commented: bool) -> set[str]:
+    pattern = ENV_KEY if include_commented else ENV_SET
+    return {m[1] for line in text.splitlines() if (m := pattern.match(line))}
+
+
+def repo_from_url(url: str) -> str | None:
+    m = re.match(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?$", url.strip())
+    return m[1] if m else None
+
+
+# ---------------------------------------------------------------------------------------
+# The work
+# ---------------------------------------------------------------------------------------
+
+@dataclass
+class Signet:
+    cfg: Config
+    run_: Runner = field(default_factory=Runner)
+    ui: Console | None = None
+
+    def __post_init__(self):
+        self.ui = self.ui or Console(self.cfg.log_file)
+
+    # --- command wrappers -----------------------------------------------------------
+    def _as_owner(self) -> list[str]:
+        """Run git as the owner of the installation, so files never become root's after `sudo signet`."""
+        try:
+            st = self.cfg.dir.stat()
+        except OSError:
+            return []
+        if os.geteuid() != 0 or st.st_uid == 0:
+            return []
+        import pwd
+
+        try:
+            return ["runuser", "-u", pwd.getpwuid(st.st_uid).pw_name, "--"]
+        except KeyError:
+            return []
+
+    def git(self, *args: str, check: bool = True) -> Result:
+        r = self.run_.run([*self._as_owner(), "git", "-C", str(self.cfg.dir), *args], timeout=600)
+        if check and not r.ok:
+            raise Abort(f"git {' '.join(args)} failed: {r.err.strip() or r.out.strip()}")
+        return r
+
+    def compose(self, *args: str, timeout: float = 1800, env: dict[str, str] | None = None) -> Result:
+        return self.run_.run(["docker", "compose", "--project-directory", str(self.cfg.dir),
+                              "-f", str(self.cfg.dir / "docker-compose.yml"), *args],
+                             cwd=self.cfg.dir, timeout=timeout, env=env)
+
+    def docker(self, *args: str, timeout: float = 3600) -> Result:
+        return self.run_.run(["docker", *args], timeout=timeout)
+
+    # --- facts ------------------------------------------------------------------------
+    def current_tag(self) -> str | None:
+        r = self.git("describe", "--tags", "--exact-match", "HEAD", check=False)
+        tag = r.out.strip()
+        return tag if r.ok and parse_tag(tag) else None
+
+    def image_version(self, ref: str) -> str | None:
+        r = self.docker("image", "inspect", "--format", f'{{{{ index .Config.Labels "{VERSION_LABEL}" }}}}', ref, timeout=60)
+        v = r.out.strip()
+        return v if r.ok and v and v != "<no value>" else None
+
+    def release_tags(self) -> list[str]:
+        """Release tags on origin/main, oldest first."""
+        r = self.git("tag", "--list", "v*", "--merged", "origin/main")
+        tags = [t for t in r.out.split() if parse_tag(t)]
+        return sorted(tags, key=parse_tag)
+
+    def state(self) -> dict:
+        try:
+            return json.loads((self.cfg.state_dir / "state.json").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def save_state(self, data: dict) -> None:
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.cfg.state_dir / "state.json.tmp"
+        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        tmp.replace(self.cfg.state_dir / "state.json")
+
+    # --- checks -----------------------------------------------------------------------
+    def preflight(self) -> None:
+        d = self.cfg.dir
+        if not (d / "docker-compose.yml").is_file():
+            raise Abort(f"{d} is not a Signet installation (no docker-compose.yml)")
+        if not self.git("rev-parse", "--is-inside-work-tree", check=False).ok:
+            raise Abort(f"{d} is not a git clone; signet update needs a clone of {self.cfg.repo}")
+        origin = self.git("remote", "get-url", "origin", check=False).out.strip()
+        if repo_from_url(origin) is None or repo_from_url(origin).lower() != self.cfg.repo.lower():
+            raise Abort(f"origin is {origin or 'missing'}, expected github.com/{self.cfg.repo} (SIGNET_REPO in {CONF_FILE})")
+        changed = self.git("status", "--porcelain", "--untracked-files=no").out.strip()
+        if changed:
+            raise Abort("local changes to files in git; commit, move or undo them first:\n" + changed)
+        free_gb = self.run_.free_bytes(d) / 1024 ** 3
+        if free_gb < self.cfg.min_free_gb:
+            raise Abort(f"only {free_gb:.1f} GB free on {d}; at least {self.cfg.min_free_gb:g} GB is needed")
+        if not self.compose("version", timeout=60).ok:
+            raise Abort("docker compose does not work on this machine")
+
+    def fetch(self) -> None:
+        r = self.git("fetch", "--tags", "--prune", "origin", "+refs/heads/main:refs/remotes/origin/main", check=False)
+        if not r.ok:
+            if "would clobber existing tag" in r.err:
+                raise Abort("a release tag was changed on GitHub after it was published; this is refused. "
+                            "Nothing has been changed. Check the repository before you go on.\n" + r.err.strip()[-500:])
+            raise Abort("cannot reach GitHub (git fetch failed); nothing has been changed.\n" + r.err.strip()[-500:])
+
+    def verify_tag(self, tag: str) -> None:
+        if self.cfg.verify_tags and not self.git("verify-tag", tag, check=False).ok:
+            raise Abort(f"the signature of {tag} cannot be verified (SIGNET_VERIFY_TAGS=true); nothing has been changed")
+
+    def target(self, wanted: str | None, current: str | None) -> str | None:
+        tags = self.release_tags()
+        if wanted:
+            wanted = wanted if wanted.startswith("v") else f"v{wanted}"
+            if wanted not in tags:
+                raise Abort(f"{wanted} is not a release on main")
+            if current and parse_tag(wanted) < parse_tag(current):
+                raise Abort(f"{wanted} is older than {current}; use `signet rollback` to go back")
+            return None if wanted == current else wanted
+        if not tags:
+            return None
+        latest = tags[-1]
+        return latest if current is None or parse_tag(latest) > parse_tag(current) else None
+
+    def env_report(self, tag: str) -> list[str]:
+        """Names (never values) of variables the new version mentions that are not in .env."""
+        new_example = self.git("show", f"{tag}:.env.example", check=False).out
+        old_example = self.git("show", "HEAD:.env.example", check=False).out
+        try:
+            env = (self.cfg.dir / ".env").read_text()
+        except OSError:
+            env = ""
+        lines = []
+        missing = sorted(env_keys(new_example, False) - env_keys(env, False))
+        added = sorted(env_keys(new_example, True) - env_keys(old_example, True) - set(missing))
+        if missing:
+            lines.append("Set in .env.example but not in your .env: " + ", ".join(missing))
+        if added:
+            lines.append("New optional settings in .env.example: " + ", ".join(added))
+        return lines
+
+    # --- building and switching ---------------------------------------------------------
+    def build(self, tag: str) -> str:
+        version = tag[1:]
+        image = f"{IMAGE}:{version}"
+        if self.cfg.source == "ghcr":
+            remote = f"ghcr.io/{self.cfg.repo.split('/')[0].lower()}/signet:{tag}"
+            self.ui.say(f"Pulling {remote} …")
+            if not self.docker("pull", remote).ok:
+                raise Abort(f"pulling {remote} failed; nothing has been changed")
+            att = self.run_.run(["gh", "attestation", "verify", f"oci://{remote}", "--repo", self.cfg.repo], timeout=300)
+            if not att.ok:
+                raise Abort("the image's build attestation cannot be verified (needs the gh CLI); nothing has been changed")
+            self.docker("tag", remote, image)
+            return image
+        work = self.cfg.dir / ".signet" / f"build-{version}"  # ignored by git; owned by the installation's owner
+        self.git("worktree", "remove", "--force", str(work), check=False)
+        self.git("worktree", "add", "--detach", str(work), tag)
+        self.ui.say(f"Building {image} while the current version keeps running (this takes a few minutes) …")
+        try:
+            r = self.docker("build", "--pull", "-t", image, "-f", str(work / "backend/Dockerfile"),
+                            "--build-arg", f"SIGNET_VERSION={version}", str(work), timeout=3600)
+        finally:
+            self.git("worktree", "remove", "--force", str(work), check=False)
+        if not r.ok:
+            self.ui.log(r.err[-4000:])
+            raise Abort(f"building {image} failed; nothing has been changed (details in {self.cfg.log_file})")
+        return image
+
+    def backup(self, label: str) -> str:
+        r = self.compose("run", "--rm", "-T", "-e", f"BACKUP_SUFFIX=-{label}", "backup", "now", timeout=3600)
+        name = next((ln.split("=", 1)[1].strip() for ln in r.out.splitlines() if ln.startswith("BACKUP_FILE=")), None)
+        if not r.ok or not name:
+            self.ui.log(r.err[-2000:])
+            raise Abort("the backup failed or could not be verified")
+        self.ui.say(f"Backup made and verified: {name}")
+        return name
+
+    def migrate_failed(self) -> bool:
+        r = self.compose("ps", "-a", "--format", "{{.ExitCode}}", "migrate", timeout=60)
+        codes = r.out.split()
+        return bool(codes) and codes[-1] != "0"
+
+    def healthy(self, version: str | None) -> tuple[bool, str]:
+        deadline = self.cfg.health_timeout
+        waited, reason = 0, "not started"
+        while True:
+            reason = self._health_problem(version)
+            if reason is None:
+                return True, ""
+            if waited >= deadline:
+                return False, reason
+            self.run_.sleep(5)
+            waited += 5
+
+    def _health_problem(self, version: str | None) -> str | None:
+        health = self.compose("ps", "--format", "{{.Health}}", "api", timeout=60).out.strip()
+        if health != "healthy":
+            return f"api is {health or 'not running'}"
+        if version:
+            cid = self.compose("ps", "-q", "api", timeout=60).out.strip()
+            running = self.docker("inspect", "--format", f'{{{{ index .Config.Labels "{VERSION_LABEL}" }}}}', cid, timeout=60).out.strip()
+            if running != version:
+                return f"api runs version {running or 'unknown'}, expected {version}"
+        if self.compose("ps", "--format", "{{.State}}", "worker", timeout=60).out.strip() != "running":
+            return "the worker is not running"
+        return None
+
+    def switch(self, ref: str, image: str) -> bool:
+        """Check out ``ref`` and start ``image`` as dmarc-app:latest. False if `up` failed."""
+        self.git("checkout", "--quiet", "--detach", ref)
+        if not self.docker("tag", image, f"{IMAGE}:latest").ok:
+            return False
+        return self.compose("up", "-d", "--no-build", timeout=1800).ok
+
+    def restore(self, backup_file: str) -> bool:
+        self.compose("stop", "api", "worker", timeout=300)
+        return self.compose("run", "--rm", "-T", "backup", "restore", backup_file, timeout=3600).ok
+
+    def prune_images(self, keep: set[str]) -> None:
+        r = self.docker("image", "ls", IMAGE, "--format", "{{.Tag}}", timeout=60)
+        versions = sorted((t for t in r.out.split() if parse_tag("v" + t)), key=lambda t: parse_tag("v" + t))
+        for t in versions[:-KEEP_IMAGES]:
+            if t not in keep:
+                self.docker("image", "rm", f"{IMAGE}:{t}", timeout=120)
+
+    # --- commands -----------------------------------------------------------------------
+    def cmd_version(self) -> int:
+        tag = self.current_tag()
+        running = self.image_version(f"{IMAGE}:latest")
+        print(f"Signet {tag[1:] if tag else 'unknown (not on a release tag)'}"
+              + (f" · image {running}" if running and (not tag or running != tag[1:]) else ""))
+        return OK
+
+    def cmd_status(self) -> int:
+        tag = self.current_tag()
+        print(f"Installed:   {tag or 'not on a release tag'} ({self.cfg.dir})")
+        print(f"Image:       {self.image_version(IMAGE + ':latest') or 'unknown'}")
+        r = self.git("ls-remote", "--tags", "--refs", "origin", "v*", check=False)
+        if r.ok:
+            tags = sorted((ln.rsplit("/", 1)[-1] for ln in r.out.splitlines() if parse_tag(ln.rsplit("/", 1)[-1])), key=parse_tag)
+            latest = tags[-1] if tags else None
+            note = " (update available: sudo signet update)" if latest and tag and parse_tag(latest) > parse_tag(tag) else ""
+            print(f"Latest:      {latest or 'no releases yet'}{note}")
+        else:
+            print("Latest:      unknown (GitHub not reachable)")
+        ps = self.compose("ps", "-a", "--format", "{{.Service}}\t{{.State}}\t{{.Health}}", timeout=60)
+        print("Containers:")
+        for line in sorted(ps.out.splitlines()):
+            print("  " + "  ".join(x for x in line.split("\t") if x))
+        backups = sorted((self.cfg.dir / "backups").glob("dmarc-*.dump")) if (self.cfg.dir / "backups").is_dir() else []
+        print(f"Last backup: {backups[-1].name if backups else 'none found in ./backups'}")
+        st = self.state()
+        if st.get("last_update"):
+            u = st["last_update"]
+            print(f"Last update: {u.get('result')} {u.get('from') or '?'} → {u.get('to')} at {u.get('at')}")
+        return OK
+
+    def cmd_update(self, wanted: str | None, check_only: bool) -> int:
+        self.preflight()
+        self.fetch()
+        current = self.current_tag()
+        target = self.target(wanted, current)
+        if target is None:
+            self.ui.say(f"Signet is up to date ({current or 'unknown version'}).")
+            return OK
+        notes = changelog_sections(self.git("show", f"{target}:CHANGELOG.md", check=False).out, current, target)
+        self.ui.say(f"Update available: {current or 'unknown version'} → {target}")
+        if check_only:
+            print("\n" + (notes or "(no release notes)"))
+            return UPDATE_AVAILABLE
+        self.verify_tag(target)
+        self.ui.say("\nRelease notes\n-------------\n" + (notes or "(no release notes)") + "\n")
+        for line in self.env_report(target):
+            self.ui.say("Note: " + line)
+        if not self.ui.confirm(f"Update to {target}?"):
+            self.ui.say("Stopped; nothing has been changed.")
+            return OK
+        return self._update(current, target)
+
+    def _update(self, current: str | None, target: str) -> int:
+        version = target[1:]
+        image = self.build(target)  # the current version keeps running meanwhile
+        prev_ref = self.git("rev-parse", "HEAD").out.strip()
+        prev_image = self.docker("image", "inspect", "--format", "{{.Id}}", f"{IMAGE}:latest", timeout=60).out.strip()
+        if prev_image:
+            self.docker("tag", prev_image, ROLLBACK_TAG, timeout=60)
+
+        self.ui.say("Stopping the worker, so nothing writes to the database during the backup …")
+        self.compose("stop", "worker", timeout=300)
+        try:
+            backup = self.backup(f"pre-{version}")
+        except Abort as exc:
+            self.compose("start", "worker", timeout=300)
+            raise Abort(f"{exc}; nothing has been changed and the worker runs again") from None
+
+        self.ui.say(f"Switching to {target} (database migrations run now) …")
+        reason = None
+        if not self.switch(target, image) or self.migrate_failed():
+            reason = "the database migration failed" if self.migrate_failed() else "the containers did not start"
+        else:
+            ok, why = self.healthy(version)
+            if not ok:
+                reason = f"the healthcheck failed: {why}"
+        record = {"from": current, "to": target, "at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+                  "backup": backup}
+        if reason is None:
+            self.save_state({**self.state(), "current": target,
+                             "previous": {"tag": current, "ref": prev_ref, "image": prev_image, "backup": backup},
+                             "last_update": {**record, "result": "updated"}})
+            self.prune_images(keep={version, (current or "v")[1:]})
+            # backup.sh is mounted as a single file: recreate the container so it uses the new one.
+            if not self.compose("up", "-d", "--no-build", "--force-recreate", "backup", timeout=600).ok:
+                self.ui.say("Warning: the backup container could not be restarted; run `docker compose up -d backup`.")
+            self.ui.say(f"Signet {version} is running.")
+            self._script_hint()
+            return OK
+
+        self.ui.say(f"Update failed: {reason}. Rolling back to {current or prev_ref[:12]} …")
+        ok = prev_image and self.restore(backup) and self.switch(prev_ref, ROLLBACK_TAG) and self.healthy(None)[0]
+        self.save_state({**self.state(), "last_update": {**record, "result": f"rolled back ({reason})"}})
+        if ok:
+            self.ui.say(f"Rolled back: the previous version runs again with the database from {backup}.")
+            return ROLLED_BACK
+        self.ui.say(self._manual_steps(prev_ref, backup))
+        return ROLLBACK_FAILED
+
+    def cmd_rollback(self) -> int:
+        st = self.state()
+        prev = st.get("previous") or {}
+        if not prev.get("ref") or not prev.get("image"):
+            raise Abort("there is no previous version to go back to (no update was done with signet)")
+        current = self.current_tag()
+        changed = self.git("diff", "--name-only", prev["ref"], "HEAD", "--", "backend/dmarc/migrations", check=False).out.strip()
+        self.ui.say(f"Rollback: {current or 'current version'} → {prev.get('tag') or prev['ref'][:12]}")
+        if changed:
+            self.ui.say(f"The versions have different database migrations, so the database goes back to the backup "
+                        f"{prev['backup']}, made just before the update.\n"
+                        "Reports and changes stored since then are lost; mail that was already moved is not fetched again.")
+        else:
+            self.ui.say("The database stays as it is (no migrations between these versions).")
+        if not self.ui.confirm("Roll back?"):
+            self.ui.say("Stopped; nothing has been changed.")
+            return OK
+        self.compose("stop", "worker", timeout=300)
+        safety = self.backup("pre-rollback")
+        if changed and not self.restore(prev["backup"]):
+            self.compose("up", "-d", "--no-build", timeout=1800)
+            raise Abort(f"restoring {prev['backup']} failed; the current version runs again", ROLLBACK_FAILED)
+        ok = self.switch(prev["ref"], prev["image"]) and self.healthy(None)[0]
+        self.save_state({**st, "current": prev.get("tag"), "previous": None,
+                         "last_update": {"from": current, "to": prev.get("tag"), "result": "rolled back by hand",
+                                         "at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), "backup": safety}})
+        if not ok:
+            self.ui.say(self._manual_steps(prev["ref"], safety))
+            return ROLLBACK_FAILED
+        self.ui.say(f"Rolled back. A backup of the database before the rollback is {safety}.")
+        return OK
+
+    def _script_hint(self) -> None:
+        def digest(p: Path) -> str | None:
+            try:
+                return hashlib.sha256(p.read_bytes()).hexdigest()
+            except OSError:
+                return None
+        new = digest(self.cfg.dir / "scripts" / "signet")
+        if new and new != digest(self.cfg.installed_script):
+            self.ui.say(f"This release has a new version of the signet command. Install it with:\n"
+                        f"  sudo {self.cfg.dir}/scripts/install-signet")
+
+    def _manual_steps(self, ref: str, backup: str) -> str:
+        return (f"ROLLBACK FAILED: Signet may be down. Fix it by hand, in {self.cfg.dir}:\n"
+                f"  git checkout --detach {ref}\n"
+                f"  docker tag {ROLLBACK_TAG} {IMAGE}:latest\n"
+                f"  docker compose stop api worker\n"
+                f"  docker compose run --rm backup restore {backup}\n"
+                f"  docker compose up -d --no-build\n"
+                f"Details: {self.cfg.log_file}. See docs/updaten.md, 'Als terugdraaien mislukt'.")
+
+
+# ---------------------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------------------
+
+class Lock:
+    def __init__(self, path: Path):
+        self.path = path
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.fh = self.path.open("w")
+        try:
+            fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.fh.close()
+            raise Abort("another signet command is running (lock held); try again later") from None
+        return self
+
+    def __exit__(self, *exc):
+        fcntl.flock(self.fh, fcntl.LOCK_UN)
+        self.fh.close()
+
+
+def main(argv: list[str] | None = None, cfg: Config | None = None, runner: Runner | None = None,
+         console: Console | None = None, require_root: bool = True) -> int:
+    ap = argparse.ArgumentParser(prog="signet", description="Update, check and roll back Signet.")
+    sub = ap.add_subparsers(dest="command", required=True)
+    sub.add_parser("version", help="show the installed version")
+    sub.add_parser("status", help="versions, containers, last backup and last update")
+    up = sub.add_parser("update", help="update to the latest release (or --version)")
+    up.add_argument("--check", action="store_true", help="only check; exit code 10 when an update is available")
+    up.add_argument("--version", dest="wanted", metavar="vX.Y.Z", help="update to this release")
+    up.add_argument("--yes", "-y", action="store_true", help="do not ask for confirmation")
+    rb = sub.add_parser("rollback", help="go back to the version before the last update")
+    rb.add_argument("--yes", "-y", action="store_true", help="do not ask for confirmation")
+    args = ap.parse_args(argv)
+
+    try:
+        cfg = cfg or Config.load()
+        writes = args.command == "rollback" or (args.command == "update" and not args.check)
+        if require_root and writes and os.geteuid() != 0:
+            raise Abort("run this with sudo")
+        ui = console or Console(cfg.log_file if writes else None, assume_yes=getattr(args, "yes", False))
+        s = Signet(cfg, runner or Runner(), ui)
+        if args.command == "version":
+            return s.cmd_version()
+        if args.command == "status":
+            return s.cmd_status()
+        with Lock(cfg.lock_file):
+            if writes:
+                ui.log(f"--- signet {' '.join(argv if argv is not None else sys.argv[1:])}")
+            if args.command == "update":
+                return s.cmd_update(args.wanted, args.check)
+            return s.cmd_rollback()
+    except Abort as exc:
+        print(f"signet: {exc}", file=sys.stderr)
+        if console is not None:
+            console.log(f"ABORT: {exc}")
+        elif cfg is not None and args.command in ("update", "rollback"):
+            Console(cfg.log_file).log(f"ABORT: {exc}")
+        return exc.code
+    except KeyboardInterrupt:
+        print("\nsignet: interrupted", file=sys.stderr)
+        return FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main())
