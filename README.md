@@ -9,9 +9,11 @@ PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naar
 
 ## Installatie (Docker-host in Azure)
 
-1. **App-registraties en Application Gateway:** volg
-   [docs/app-registratie.md](docs/app-registratie.md). Je hebt de mailbox-app (§1), de
-   portal-app met de groepen (§2 en §2.1) en de Application Gateway (§2.2) nodig.
+1. **Koppelingen met Microsoft en de Application Gateway:**
+   - Mailbox en SSO zonder secrets, met managed identities: volg
+     [docs/managed-identity.md](docs/managed-identity.md).
+   - De portal-app met de groepen en de Application Gateway: volg
+     [docs/app-registratie.md](docs/app-registratie.md) §2, §2.1 en §2.2.
 2. **Configuratie:**
    ```bash
    cp .env.example .env
@@ -22,8 +24,10 @@ PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naar
    Vul in `.env` in:
    - `POSTGRES_PASSWORD`;
    - de portal: `DMARC_SECRET_KEY` (de uitvoer van het commando hierboven),
-     `DMARC_OIDC_TENANT_ID` (de tenant-GUID), `DMARC_OIDC_CLIENT_ID` en
-     `DMARC_OIDC_CLIENT_SECRET`;
+     `DMARC_OIDC_TENANT_ID` (de tenant-GUID), `DMARC_OIDC_CLIENT_ID`,
+     `DMARC_OIDC_AUTH_MODE=federated_identity` en `DMARC_OIDC_MANAGED_IDENTITY_CLIENT_ID`;
+   - de mailbox: `DMARC_GRAPH_AUTH_MODE=managed_identity` en
+     `DMARC_GRAPH_MANAGED_IDENTITY_CLIENT_ID` (kan ook later in het portaal);
    - `FORWARDED_ALLOW_IPS`: het subnet van de Application Gateway.
 3. **Starten:** dit voert de migraties uit en start `api` (poort 8080), `worker` en `backup`.
    ```bash
@@ -380,6 +384,8 @@ Een `.eml` exporteer je uit Outlook door de mail naar een map te slepen, of via
 python -m venv .venv && .venv/bin/pip install -e 'backend[dev]'
 cd backend
 ../.venv/bin/pytest -q                       # parsertests; databasetests worden overgeslagen
+# Draai PostgreSQL met de host-poort open (alleen voor ontwikkeling, niet op de productie-VM):
+#   docker compose -f docker-compose.yml -f docker-compose.dbport.yml up -d db
 DMARC_TEST_DATABASE_URL=postgresql+psycopg://dmarc:PASS@localhost:5432/dmarc_test ../.venv/bin/pytest -q
 ```
 
@@ -396,7 +402,8 @@ nooit de productiedatabase.
 | `dmarc domain add example.com [--parked]` | Domein toevoegen dat bewaakt wordt |
 | `dmarc purge` | RUF en oude RUA verwijderen volgens de bewaartermijn |
 | `dmarc settings [set\|reset] [key] [value]` | Instellingen tonen of wijzigen (mailbox, mappen, interval) |
-| `dmarc graph-check [--other-mailbox x]` | App-registratie en mailboxrechten stap voor stap controleren |
+| `dmarc graph-check [--other-mailbox x]` | Mailboxkoppeling en mailboxrechten stap voor stap controleren (elke authenticatiemethode) |
+| `dmarc identity-check [--other-mailbox x]` | Beide managed identities testen: IMDS, mailbox, beperking, portal-identity en federated credential; toont nooit tokens |
 | `dmarc fetch` | Eén keer direct mail ophalen, buiten de worker om |
 | `dmarc queue fetch\|enrich\|dnscheck\|geoip\|purge\|alerts` | De draaiende worker vragen om een job direct uit te voeren |
 | `dmarc worker` | De worker starten (doet de `worker`-container) |

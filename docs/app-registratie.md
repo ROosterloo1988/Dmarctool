@@ -1,16 +1,16 @@
 # App-registraties in Entra ID
 
-Het systeem heeft **twee** app-registraties nodig. Houd ze gescheiden, zodat het
-inlogportaal nooit rechten op de mailbox heeft.
+Er zijn twee koppelingen met Microsoft. Houd ze gescheiden, zodat het inlogportaal nooit
+rechten op de mailbox heeft.
 
-| App | Doel | Nodig vanaf |
+| Koppeling | Doel | Aanbevolen |
 |---|---|---|
-| **DMARC-rapportage (mailbox)** | De worker leest de gedeelde mailbox, verplaatst mail en verstuurt meldingen | Fase 2 (nu) |
-| **DMARC-rapportage (portal)** | SSO-inlog voor de webinterface, met de rollen Admin en Viewer | Fase 4 |
+| **Mailbox** | De worker leest de gedeelde mailbox, verplaatst mail en verstuurt meldingen | Een user-assigned **managed identity** van de VM, zonder secret of certificaat: zie [managed-identity.md](managed-identity.md). De app-registratie in §1 is het alternatief, bijvoorbeeld buiten Azure. |
+| **Portal** (`DMARC-rapportage (portal)`) | SSO-inlog voor de webinterface, met de rollen Admin en Viewer | De app-registratie in §2, met een **federated credential** op de managed identity in plaats van een client secret: zie [managed-identity.md](managed-identity.md), stap 3 |
 
 ---
 
-## 1. Mailbox-app (fase 2)
+## 1. Mailbox-app (alternatief voor de managed identity)
 
 Mailtoegang voor de app beperken we via **Exchange Online RBAC for Applications**. Daarmee
 kan de app alleen de DMARC-mailbox lezen en geen andere mailboxen. Microsoft raadt dit aan;
@@ -62,7 +62,7 @@ secret**, met een geldigheid van maximaal 24 maanden. Kopieer de **Value** (niet
 Secret ID) naar `DMARC_GRAPH_CLIENT_SECRET` in `.env`.
 
 > Zet een herinnering in de agenda voor de verloopdatum. Daarna stopt het ophalen van mail.
-> In de UI tonen we dat straks als fout bij de laatste run.
+> In de UI zie je dat als fout bij de laatste run (Mail processing).
 
 ### 1.3 Toegang tot de gedeelde mailbox (Exchange Online PowerShell)
 
@@ -178,8 +178,12 @@ Verwachte uitvoer:
    `https://dmarc.example.com/auth/logged-out`. Laat *Access tokens* en *ID tokens*
    (implicit grant) **uit**: de portal gebruikt de authorization-code flow met PKCE.
 
-2. Ga naar **Certificates & secrets** en maak een **client secret** aan. De waarde wordt
-   straks `DMARC_OIDC_CLIENT_SECRET`.
+2. **Credential.**
+   - **Aanbevolen:** een federated credential met de managed identity van de VM, zonder
+     secret. Zie [managed-identity.md](managed-identity.md), stap 3, en zet in `.env`
+     `DMARC_OIDC_AUTH_MODE=federated_identity` en `DMARC_OIDC_MANAGED_IDENTITY_CLIENT_ID`.
+   - **Alleen voor lokale ontwikkeling of buiten Azure:** maak onder **Certificates &
+     secrets** een **client secret** aan voor `DMARC_OIDC_CLIENT_SECRET`.
 3. Maak onder **App roles → Create app role** twee rollen aan, beide met *Allowed member
    types*: **Users/Groups**:
 
@@ -202,7 +206,11 @@ Zet de waarden in `.env`:
 ```
 DMARC_OIDC_TENANT_ID=<Directory (tenant) ID, als GUID>
 DMARC_OIDC_CLIENT_ID=<Application (client) ID van de portal-app>
-DMARC_OIDC_CLIENT_SECRET=<Value van het client secret>
+# aanbevolen (managed-identity.md, stap 3):
+DMARC_OIDC_AUTH_MODE=federated_identity
+DMARC_OIDC_MANAGED_IDENTITY_CLIENT_ID=<clientId van id-dmarc-portal>
+# of, voor lokale ontwikkeling:
+# DMARC_OIDC_CLIENT_SECRET=<Value van het client secret>
 ```
 
 - **`DMARC_OIDC_TENANT_ID` moet de GUID zijn.** Een domeinnaam zoals

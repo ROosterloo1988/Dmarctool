@@ -1,0 +1,9 @@
+# Optional: PostgreSQL on 127.0.0.1 for tools on the host (development only).
+#   docker compose -f docker-compose.yml -f docker-compose.dbport.yml up -d
+# This also puts db on the "default" network, which has a route to the outside world, including
+# the Azure Instance Metadata Service. Do not use this on the production VM.
+services:
+  db:
+    networks: [internal, default]
+    ports:
+      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
