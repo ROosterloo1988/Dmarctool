@@ -1,0 +1,43 @@
+#!/bin/sh
+# Install (or refresh) the `signet` host command. Run from the Signet directory:
+#   sudo scripts/install-signet
+#
+# - copies scripts/signet to /usr/local/bin/signet (root-owned, 0755);
+# - writes /etc/signet.conf only if it does not exist yet (your settings are kept);
+# - creates /var/lib/signet and /var/log/signet.
+# It downloads nothing and does not touch .env, secrets/, backups/ or the Docker volumes.
+set -eu
+
+[ "$(id -u)" -eq 0 ] || { echo "run this with sudo" >&2; exit 1; }
+dir=$(cd "$(dirname "$0")/.." && pwd)
+[ -f "$dir/docker-compose.yml" ] && [ -f "$dir/scripts/signet" ] || { echo "$dir is not a Signet directory" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "python3 is needed (apt install python3)" >&2; exit 1; }
+command -v docker >/dev/null || { echo "docker is needed" >&2; exit 1; }
+
+install -o root -g root -m 0755 "$dir/scripts/signet" /usr/local/bin/signet
+install -d -o root -g root -m 0750 /var/lib/signet /var/log/signet
+
+if [ ! -f /etc/signet.conf ]; then
+  owner=$(stat -c %U "$dir")
+  origin=$(runuser -u "$owner" -- git -C "$dir" remote get-url origin 2>/dev/null || true)
+  repo=$(printf '%s' "$origin" | sed -E 's#^(https://github\.com/|git@github\.com:)##; s#\.git$##; s#/$##')
+  case "$repo" in */*) ;; *) repo="ROosterloo1988/Dmarctool" ;; esac
+  umask 022
+  cat > /etc/signet.conf <<CONF
+# Settings for the signet command (docs/updaten.md).
+SIGNET_DIR=$dir
+SIGNET_REPO=$repo
+# build: build the image on this server from the release tag (default)
+# ghcr:  pull ghcr.io/<owner>/signet and verify its build attestation (needs the gh CLI)
+SIGNET_SOURCE=build
+# true: only install tags with a valid signature (git verify-tag)
+SIGNET_VERIFY_TAGS=false
+SIGNET_HEALTH_TIMEOUT=240
+SIGNET_MIN_FREE_GB=3
+CONF
+  echo "wrote /etc/signet.conf (SIGNET_DIR=$dir, SIGNET_REPO=$repo)"
+else
+  echo "kept the existing /etc/signet.conf"
+fi
+echo "installed /usr/local/bin/signet"
+/usr/local/bin/signet version || true

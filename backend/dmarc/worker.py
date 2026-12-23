@@ -21,10 +21,11 @@ import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from dmarc.appsettings import mailbox_config
+from dmarc.appsettings import get_value, mailbox_config
 from dmarc.config import Settings, get_settings
 from dmarc.db.models import JobRun
 from dmarc.fetcher import MailboxFactory, run_fetch
@@ -35,7 +36,7 @@ from dmarc.storage import purge_expired
 log = logging.getLogger(__name__)
 
 WORKER_LOCK_ID = 0x444D41524331  # "DMARC1"
-JOBS = ("fetch", "enrich", "dnscheck", "geoip", "purge", "alerts")
+JOBS = ("fetch", "enrich", "dnscheck", "geoip", "purge", "alerts", "updatecheck")
 
 
 def default_mailbox_factory(settings: Settings, sessions: sessionmaker[Session]) -> MailboxFactory:
@@ -68,6 +69,7 @@ class Worker:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         resolver: Resolver | None = None,
         geoip_downloader: Callable[[Settings], dict] | None = None,
+        update_client: httpx.Client | None = None,
     ):
         self.engine = engine
         self.settings = settings or get_settings()
@@ -76,6 +78,7 @@ class Worker:
         self.now = now
         self.resolver = resolver
         self.geoip_downloader = geoip_downloader
+        self.update_client = update_client  # None: a fresh httpx client per check (tests pass a mock)
         self.stop_event = threading.Event()
 
     def _resolver(self) -> Resolver:
@@ -113,6 +116,8 @@ class Worker:
                 due.append("geoip")
             if older_than("alerts", self.settings.notify_minutes):
                 due.append("alerts")
+            if get_value(session, "updates.check_enabled", self.settings) and older_than("updatecheck", 24 * 60):
+                due.append("updatecheck")
             last = self._last_run(session, "purge")
             if now.hour >= self.settings.purge_hour_utc and (last is None or last.started_at.date() < now.date()):
                 due.append("purge")
@@ -152,6 +157,10 @@ class Worker:
                 from dmarc.alerts import run_alerts
 
                 result = run_alerts(session, self.mailbox_factory, self.settings, self.now())
+            elif job == "updatecheck":
+                from dmarc.updates import run_update_check
+
+                result = run_update_check(session, self.settings, self.now(), self.update_client)
             elif job == "geoip":
                 from dmarc.geoip import download_dbip, needs_update
 

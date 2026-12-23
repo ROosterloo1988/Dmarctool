@@ -14,6 +14,10 @@ x-app: &app
   build:
     context: .
     dockerfile: backend/Dockerfile
+    args:
+      SIGNET_VERSION: ${SIGNET_VERSION:-dev}
+  # `signet update` builds dmarc-app:vX.Y.Z and points dmarc-app:latest at the running version,
+  # so the previous version's image is still there for a rollback.
   image: dmarc-app:latest
   restart: unless-stopped
   env_file: .env

@@ -11,7 +11,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from dmarc.branding import PRODUCT_NAME
 from dmarc.config import get_settings
+from dmarc.version import __version__
 
 
 def _json_default(o: object) -> object:
@@ -416,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     get_settings()
     parser = argparse.ArgumentParser(prog="dmarc")
+    parser.add_argument("--version", action="version", version=f"{PRODUCT_NAME} {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("parse", help="parse report files/e-mails and print JSON (no database)")

@@ -12,11 +12,21 @@ in PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naa
 > Technische namen blijven zoals ze waren, zodat bestaande installaties blijven werken: het
 > CLI-commando `dmarc`, het prefix `DMARC_`, de database en het Compose-project `dmarc`.
 
-> **Status: alle 5 fases zijn gebouwd** — parser, ophalen via Graph, DNS-controle en
-> verrijking, webinterface met SSO en meldingen per mail.
+> **Versie:** zie [CHANGELOG.md](CHANGELOG.md). Updaten gaat met `sudo signet update`
+> ([docs/updaten.md](docs/updaten.md)).
 
 ## Installatie (Docker-host in Azure)
 
+0. **Code ophalen,** als gewone gebruiker (niet als root), op de nieuwste release:
+   ```bash
+   git clone https://github.com/ROosterloo1988/Dmarctool.git /opt/signet
+   ```
+   ```bash
+   cd /opt/signet
+   ```
+   ```bash
+   git checkout --detach "$(git tag --list 'v*' --merged origin/main --sort=v:refname | tail -1)"
+   ```
 1. **Koppelingen met Microsoft en de Application Gateway:**
    - Mailbox en SSO zonder secrets, met managed identities: volg
      [docs/managed-identity.md](docs/managed-identity.md).
@@ -38,8 +48,13 @@ in PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naa
      `DMARC_GRAPH_MANAGED_IDENTITY_CLIENT_ID` (kan ook later in het portaal);
    - `FORWARDED_ALLOW_IPS`: het subnet van de Application Gateway.
 3. **Starten:** dit voert de migraties uit en start `api` (poort 8080), `worker` en `backup`.
+   `SIGNET_VERSION` zet het versienummer op het image.
    ```bash
-   docker compose up -d --build
+   SIGNET_VERSION="$(git describe --tags --exact-match | sed 's/^v//')" docker compose up -d --build
+   ```
+   Installeer daarna het update-commando (zie [docs/updaten.md](docs/updaten.md)):
+   ```bash
+   sudo scripts/install-signet
    ```
 4. **Noodaccount (aanbevolen):** zo kom je ook binnen als Entra ID of de gateway niet
    werkt. Dit account staat standaard uit.
@@ -478,6 +493,18 @@ cd backend && python tests/fixtures/build_fixtures.py
 
 Zip- en gzip-bombs worden in de tests zelf gegenereerd.
 
+## Updaten
+
+- **Melding:** het portaal kijkt één keer per dag of er een nieuwe release is, en toont die
+  onder **Settings → About** en in de zijbalk (alleen voor beheerders). Optioneel staat de
+  melding ook in de dagelijkse samenvatting.
+- **Installeren:** gebeurt op de server, met `sudo signet update`:
+  - toont eerst de release-tekst en vraagt om bevestiging;
+  - maakt een gecontroleerde back-up;
+  - draait automatisch terug als de nieuwe versie niet goed start.
+- **Meer:** [docs/updaten.md](docs/updaten.md). Zelf een release maken:
+  [docs/releases.md](docs/releases.md).
+
 ## Backup
 
 - **Wat:** de `backup`-container maakt dagelijks na `BACKUP_HOUR_UTC` (standaard 02:00 UTC)
@@ -487,25 +514,34 @@ Zip- en gzip-bombs worden in de tests zelf gegenereerd.
 - **Buiten de host:** neem die map mee in de Azure-backup, of mount er een Azure Files-share
   op.
 
-Direct een backup maken:
+Direct een back-up maken. Het script controleert de dump en geeft een foutcode als het misgaat:
 
 ```bash
-docker compose run --rm --entrypoint /bin/sh backup /backup.sh now
+docker compose run --rm backup now
 ```
 
-Terugzetten, met de worker gestopt:
-
-```bash
-docker compose stop worker
-```
+Een dump controleren:
 
 ```bash
-docker compose exec -T db pg_restore -U dmarc -d dmarc --clean --if-exists < backups/dmarc-YYYYMMDDTHHMMSSZ.dump
+docker compose run --rm backup verify dmarc-YYYYMMDDTHHMMSSZ.dump
+```
+
+Terugzetten, met api en worker gestopt. Dit vervangt de hele database door de dump:
+
+```bash
+docker compose stop api worker
 ```
 
 ```bash
-docker compose start worker
+docker compose run --rm backup restore dmarc-YYYYMMDDTHHMMSSZ.dump
 ```
+
+```bash
+docker compose up -d
+```
+
+`sudo signet update` maakt vóór elke update zelf een gecontroleerde back-up
+(`dmarc-…-pre-X.Y.Z.dump`) en zet die terug als de update mislukt.
 
 Bewaar daarnaast `.env` en `secrets/` op een veilige plek, bijvoorbeeld in Azure Key Vault.
 Die zitten niet in de databasedump.

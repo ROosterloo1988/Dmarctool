@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { post } from "../api";
+import { useQuery } from "@tanstack/react-query";
+import { api, post } from "../api";
 import { pageTitle } from "../brand";
 import { Wordmark } from "./Logo";
 import { useApp } from "../context";
+import type { AboutInfo } from "../types";
 
 const TITLES: [RegExp, string][] = [
   [/^\/$/, "Dashboard"], [/^\/sources/, "Sending sources"], [/^\/recommendations/, "Recommendations"],
@@ -16,6 +18,9 @@ export function Layout() {
   const { me, isAdmin, domains, domain, setDomain } = useApp();
   const [open, setOpen] = useState(false);
   const loc = useLocation();
+  // Admins only: a quiet notice when a newer release exists. No update button: installing is done on the host.
+  const about = useQuery({ queryKey: ["about"], queryFn: () => api<AboutInfo>("/api/about"), enabled: isAdmin,
+                           staleTime: 30 * 60_000, retry: false });
   useEffect(() => {
     const hit = TITLES.find(([re]) => re.test(loc.pathname));
     document.title = pageTitle(hit?.[1]);
@@ -48,6 +53,12 @@ export function Layout() {
           {isAdmin && link("/settings", "Settings")}
           {isAdmin && link("/users", "Users & audit")}
         </nav>
+        {isAdmin && about.data?.available && (
+          <NavLink to="/settings#about" className="update-notice" onClick={() => setOpen(false)}>
+            <strong>{about.data.product} {about.data.latest} available</strong>
+            <span className="mono">{about.data.update_command}</span>
+          </NavLink>
+        )}
         <div className="sidebar-foot">
           <div title={me.email ?? ""}><strong>{me.name}</strong></div>
           <div>{me.role === "admin" ? "Administrator" : "Viewer"}{me.is_local ? " · local account" : ""}</div>

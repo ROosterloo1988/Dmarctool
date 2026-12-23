@@ -400,3 +400,59 @@ def graph_test(request: Request, db: Session = Depends(get_db), user: CurrentUse
     ok = all(x["ok"] is not False for x in steps)
     audit(db, request, user.label, "graph_test", cfg.address, ok=ok)
     return {"ok": ok, "steps": steps}
+
+
+# --------------------------------------------------------------------------------------
+# About and updates (read-only check; installing is `sudo signet update` on the host)
+# --------------------------------------------------------------------------------------
+
+def _about(db: Session, settings) -> dict[str, Any]:
+    from dmarc.branding import PRODUCT_NAME, TAGLINE
+    from dmarc.secrets_store import secret_status
+    from dmarc.updates import update_status
+
+    values = appsettings.get_all(db, settings)
+    return {
+        "product": PRODUCT_NAME,
+        "tagline": TAGLINE,
+        "repo": settings.update_repo,
+        "check_enabled": bool(values["updates.check_enabled"]["value"]),
+        "notify_email": bool(values["updates.notify_email"]["value"]),
+        "github_token": secret_status(db, "updates.github_token", settings),
+        "update_command": "sudo signet update",
+        **update_status(db),
+    }
+
+
+@router.get("/about", dependencies=[Depends(require_admin)])
+def about(request: Request, db: Session = Depends(get_db)):
+    return _about(db, request.app.state.settings)
+
+
+@router.post("/about/check", status_code=202)
+def about_check(request: Request, db: Session = Depends(get_db), user: CurrentUser = Depends(require_admin)):
+    queue_job(db, "updatecheck", requested_by=user.label)  # no second one while one is pending
+    audit(db, request, user.label, "job_queue", "updatecheck")
+    return _about(db, request.app.state.settings)
+
+
+@router.put("/about/token")
+def about_set_token(body: SecretIn, request: Request, db: Session = Depends(get_db),
+                    user: CurrentUser = Depends(require_admin)):
+    from dmarc.secrets_store import SecretStoreError, set_secret
+
+    try:
+        set_secret(db, "updates.github_token", body.value.strip(), user.label, request.app.state.settings)
+    except SecretStoreError as exc:
+        raise HTTPException(422, str(exc)) from None
+    audit(db, request, user.label, "secret_set", "updates.github_token")  # never the value itself
+    return _about(db, request.app.state.settings)
+
+
+@router.delete("/about/token")
+def about_delete_token(request: Request, db: Session = Depends(get_db), user: CurrentUser = Depends(require_admin)):
+    from dmarc.secrets_store import delete_secret
+
+    if delete_secret(db, "updates.github_token"):
+        audit(db, request, user.label, "secret_delete", "updates.github_token")
+    return _about(db, request.app.state.settings)

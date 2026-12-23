@@ -14,6 +14,18 @@ def fixture_bytes(*parts: str) -> bytes:
     return FIXTURES.joinpath(*parts).read_bytes()
 
 
+@pytest.fixture(autouse=True)
+def _no_real_github(monkeypatch):
+    """Tests never reach GitHub: an update check without a mock client fails loudly."""
+    import httpx
+
+    def refuse(request):
+        raise AssertionError(f"test tried to call {request.url} for real")
+
+    monkeypatch.setattr("dmarc.updates._default_client",
+                        lambda timeout: httpx.Client(transport=httpx.MockTransport(refuse)))
+
+
 @pytest.fixture
 def settings() -> Settings:
     return Settings(_env_file=None)
