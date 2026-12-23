@@ -22,7 +22,10 @@ from dmarc.db.models import SecretSetting
 
 log = logging.getLogger(__name__)
 
-SECRETS = {"graph.client_secret": "Microsoft Graph client secret"}
+SECRETS = {
+    "graph.client_secret": "Microsoft Graph client secret",
+    "updates.github_token": "GitHub token for the update check (only needed for a private repository)",
+}
 
 
 class SecretStoreError(Exception):

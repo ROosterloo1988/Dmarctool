@@ -157,6 +157,10 @@ DEFINITIONS: dict[str, SettingDef] = {
                    "Hour (UTC) at which the daily summary is sent"),
         SettingDef("notify.new_source_min_messages", "notify_new_source_min_messages", _int_range(1, 10_000_000),
                    "Report a new unknown sender from this many messages"),
+        SettingDef("updates.check_enabled", "updates_check_enabled", _bool,
+                   "Check GitHub once a day for a new version"),
+        SettingDef("updates.notify_email", "updates_notify_email", _bool,
+                   "Mention a new version in the daily summary e-mail"),
         SettingDef("notify.pass_drop_points", "notify_pass_drop_points", _float_range(0.5, 100),
                    "Report a drop of the DMARC pass rate of at least this many percentage points"),
     ]

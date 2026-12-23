@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -26,7 +27,10 @@ def clock():
 def worker(engine, session, settings, mailbox_factory, clock, fake_dns, geoip_files):
     settings.geoip_dir = str(geoip_files)
     settings.geoip_auto_download = False
-    return Worker(engine, settings, mailbox_factory, now=clock, resolver=fake_dns)
+    # GitHub as a mock: the repository exists but has no releases yet.
+    github = httpx.Client(transport=httpx.MockTransport(
+        lambda req: httpx.Response(404 if req.url.path.endswith("/releases/latest") else 200, json={})))
+    return Worker(engine, settings, mailbox_factory, now=clock, resolver=fake_dns, update_client=github)
 
 
 def jobs(runs, only=("fetch", "purge")):
@@ -45,7 +49,8 @@ def test_schedule(worker, session, clock, fake_graph):
     fake_graph.add_message(fixture_bytes("rua", "google.eml"))
 
     first = worker.tick()
-    assert [r.job for r in first] == ["fetch", "enrich", "dnscheck", "purge", "alerts"]
+    assert [r.job for r in first] == ["fetch", "enrich", "dnscheck", "purge", "alerts", "updatecheck"]
+    assert next(r for r in first if r.job == "updatecheck").stats["latest"] is None
     fetch = next(r for r in first if r.job == "fetch")
     assert fetch.status == "ok" and fetch.stats["processed"] == 1
 
@@ -58,6 +63,15 @@ def test_schedule(worker, session, clock, fake_graph):
     assert jobs(worker.tick()) == ["fetch"]  # purge waits until 03:00 UTC
     clock.t = clock.t.replace(hour=3, minute=30)
     assert jobs(worker.tick()) == ["fetch", "purge"]
+
+
+def test_update_check_can_be_switched_off(worker, session, clock):
+    set_value(session, "updates.check_enabled", False)
+    session.commit()
+    assert "updatecheck" not in worker.due_jobs()
+    queue_job(session, "updatecheck", requested_by="admin")  # "Check now" still works
+    session.commit()
+    assert any(r.job == "updatecheck" and r.status == "ok" for r in worker.tick())
 
 
 def test_poll_interval_and_disable_from_settings(worker, session, clock):

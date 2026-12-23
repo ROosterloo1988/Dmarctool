@@ -92,6 +92,10 @@ class Settings(BaseSettings):
 
     # --- Notifications (defaults; editable in the UI under Settings > Notifications) -----
     notify_enabled: bool = True
+    # Update check (Settings → About): GitHub repository with the releases; the check only reads.
+    update_repo: str = "ROosterloo1988/Dmarctool"
+    updates_check_enabled: bool = True
+    updates_notify_email: bool = False
     notify_recipients: list[str] = []
     notify_digest_hour_utc: int = 6
     notify_new_source_min_messages: int = 50
