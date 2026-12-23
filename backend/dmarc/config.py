@@ -68,7 +68,9 @@ class Settings(BaseSettings):
     # --- Web UI / authentication -------------------------------------------------------
     secret_key: SecretStr | None = None  # signs session cookies; required for the API
     public_url: str = "http://localhost:8080"  # external URL of the portal (links in mails, SSO redirect)
-    session_hours: int = 8
+    session_hours: int = 8  # absolute lifetime of a portal session
+    session_revalidate_minutes: int = 60  # Entra sessions: re-check the app role with Entra ID this often
+    session_revalidate_grace_minutes: int = 15  # how long a session survives while Entra ID is unreachable
     cookie_secure: bool = True  # set false only for local http testing
     oidc_tenant_id: str | None = None  # defaults to graph_tenant_id
     oidc_client_id: str | None = None

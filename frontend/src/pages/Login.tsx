@@ -4,7 +4,8 @@ import { api, ApiError } from "../api";
 
 const MESSAGES: Record<string, string> = {
   signin_failed: "Signing in with Microsoft failed. Please try again.",
-  no_access: "Your account has no access to the DMARC portal. Ask IT to assign you the DMARC Admin or Viewer role.",
+  no_access: "Your account has no access to the DMARC portal. Ask IT to add you to the DMARC Admin or Viewer group.",
+  session_revoked: "Your access to the DMARC portal was withdrawn or your account was disabled.",
 };
 
 export function Login() {
@@ -14,8 +15,10 @@ export function Login() {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(MESSAGES[params.get("error") ?? ""] ?? null);
   const [busy, setBusy] = useState(false);
-  const next = params.get("next");
+  const popup = params.get("popup") === "1"; // opened from the "sign in again" dialog
+  const next = popup ? "/auth-complete" : params.get("next");
   const target = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+  const ssoHref = `/auth/login?next=${encodeURIComponent(target)}`;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -37,7 +40,7 @@ export function Login() {
         <p className="muted" style={{ margin: 0 }}>Reports, sending sources and DNS status for our mail domains.</p>
         {params.get("logged_out") && <div className="alert alert-good">You have been signed out.</div>}
         {err && <div className="alert alert-critical" role="alert">{err}</div>}
-        {cfg?.oidc && <a className="btn btn-primary" href="/auth/login">Sign in with Microsoft</a>}
+        {cfg?.oidc && <a className="btn btn-primary" href={ssoHref}>Sign in with Microsoft</a>}
         {cfg?.local && (
           <>
             {cfg.oidc && <div className="divider">or emergency local account</div>}

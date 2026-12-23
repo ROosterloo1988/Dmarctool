@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Layout } from "./components/Layout";
+import { SessionDialog } from "./components/SessionDialog";
 import { Loading } from "./components/ui";
 import { AppProvider, useApp, useMe } from "./context";
+import { AuthComplete } from "./pages/AuthComplete";
 import { Dashboard } from "./pages/Dashboard";
 import { Dns } from "./pages/Dns";
 import { Forensic, ForensicDetail } from "./pages/Forensic";
@@ -27,6 +29,7 @@ function Authed() {
   if (isError || !me) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
   return (
     <AppProvider me={me}>
+      <SessionDialog />
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<Dashboard />} />
@@ -54,6 +57,7 @@ export function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login />} />
+        <Route path="/auth-complete" element={<AuthComplete />} />
         <Route path="/*" element={<Authed />} />
       </Routes>
     </BrowserRouter>
