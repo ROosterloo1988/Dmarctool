@@ -304,3 +304,13 @@ def purge_expired(session: Session, settings: Settings | None = None, now: datet
         delete(m.AggregateReport).where(m.AggregateReport.date_end < now - timedelta(days=s.rua_retention_days))
     ).rowcount
     return {"forensic_deleted": ruf or 0, "aggregate_deleted": rua or 0}
+
+
+def purge_ruf_bodies(session: Session) -> int:
+    """Remove the stored body of every failure report (headers and analysis stay). Returns the count."""
+    from sqlalchemy import update
+
+    f = m.ForensicReport
+    result = session.execute(update(f).where(f.original_body.is_not(None)).values(original_body=None))
+    session.flush()
+    return result.rowcount or 0

@@ -1,0 +1,91 @@
+# Checks on every pull request and on main: lint, tests with PostgreSQL, frontend build,
+# dependency audits and a scan of the production image. Actions are pinned to a commit SHA
+# (the version is in the comment); Dependabot proposes updates.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dmarc
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: dmarc_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dmarc -d dmarc_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install locked dependencies
+        run: |
+          pip install --require-hashes --no-deps -r requirements-dev.lock
+          pip install --no-deps -e .
+      - name: Lint (ruff)
+        run: ruff check . ../scripts/signet ../scripts/release_check.py
+      - name: Tests (with PostgreSQL)
+        env:
+          DMARC_TEST_DATABASE_URL: postgresql+psycopg://dmarc:ci-only-password@localhost:5432/dmarc_test
+        run: pytest -q -rs
+      - name: Known vulnerabilities in locked dependencies
+        run: pip-audit --strict --disable-pip --require-hashes -r requirements.lock
+
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Typecheck and build
+        run: npm run build
+      - name: Colour contrast (WCAG AA)
+        run: node scripts/check-contrast.mjs
+      - name: Known vulnerabilities in npm packages
+        run: npm audit --audit-level=high
+
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the production image
+        run: docker build -f backend/Dockerfile --build-arg SIGNET_VERSION=ci -t signet:ci .
+      - name: The production image has no test tools
+        run: |
+          docker run --rm --entrypoint python signet:ci -c "import importlib.util as u, sys; sys.exit(u.find_spec('pytest') is not None)"
+          docker run --rm --entrypoint sh signet:ci -c "test ! -e /app/tests"
+          docker run --rm signet:ci --version
+      - name: Scan the image (HIGH and CRITICAL with a fix available)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: signet:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table

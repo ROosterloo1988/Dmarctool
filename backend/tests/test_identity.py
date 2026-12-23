@@ -299,6 +299,20 @@ def test_secret_mode_still_works(portal_settings):
     assert entra.client_auth_params(portal_settings) == {"client_id": "portal-app", "client_secret": "dev-secret"}
 
 
+def test_metadata_with_a_foreign_issuer_is_refused(portal_settings, monkeypatch):
+    """A metadata document whose issuer does not belong to the tenant URL is not trusted."""
+    from authlib.integrations.base_client import MismatchingIssuerError
+
+    from dmarc.api.auth import setup_oauth
+
+    oauth = setup_oauth(portal_settings)
+    client = oauth.create_client("entra")
+    client.client_kwargs["transport"] = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"issuer": "https://login.example/v2.0", "token_endpoint": "https://login.example/token"}))
+    with pytest.raises(MismatchingIssuerError):
+        asyncio.run(client.load_server_metadata())
+
+
 def test_code_exchange_sends_assertion_and_no_secret(portal_settings, monkeypatch):
     """The real Authlib client, with Entra's endpoints mocked: PKCE verifier and assertion are sent."""
     from dmarc.api.auth import setup_oauth
@@ -309,7 +323,9 @@ def test_code_exchange_sends_assertion_and_no_secret(portal_settings, monkeypatc
     def entra_handler(request):
         requests_seen.append(request)
         if request.url.path.endswith("openid-configuration"):
-            return httpx.Response(200, json={"issuer": "https://login.example/v2.0", "jwks_uri": "https://login.example/keys",
+            # The issuer the metadata URL is built from, as Entra sends it (Authlib >= 1.10 checks this).
+            issuer = str(request.url).removesuffix("/.well-known/openid-configuration")
+            return httpx.Response(200, json={"issuer": issuer, "jwks_uri": "https://login.example/keys",
                                              "token_endpoint": "https://login.example/token",
                                              "authorization_endpoint": "https://login.example/authorize"})
         return httpx.Response(200, json={"access_token": "at", "token_type": "Bearer", "expires_in": 3600})

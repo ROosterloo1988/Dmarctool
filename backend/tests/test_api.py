@@ -181,6 +181,8 @@ def test_viewer_permissions(viewer, data):
         ("get", "/api/settings", None),
         ("post", "/api/jobs/fetch", None),
         ("get", "/api/forensic", None),
+        ("post", "/api/forensic/purge-bodies", None),
+        ("get", "/api/forensic/storage", None),
         ("get", "/api/users", None),
         ("post", "/api/domains", {"name": "example.org"}),
         ("put", "/api/domains/example.com/sources/sender:flowmailer/classification", {"status": "legit"}),
@@ -526,3 +528,24 @@ def test_graph_connection_managed_identity(app, admin, monkeypatch, fake_graph):
     monkeypatch.setattr(identity, "_default_http", lambda: FakeImds("not_attached"))
     test = admin.post("/api/graph/test").json()
     assert test["ok"] is False and "not attached to this VM" in test["steps"][0]["detail"]
+
+
+def test_forensic_list_reports_body_storage(admin, data, api_settings):
+    api_settings.ruf_store_body = False
+    r = admin.get("/api/forensic/storage").json()
+    assert r == {"store_body": False, "bodies_stored": 1, "retention_days": 30}
+
+
+def test_purge_forensic_bodies(admin, data, session):
+    """Bodies go, headers and analysis stay; the action is audited."""
+    r = admin.post("/api/forensic/purge-bodies")
+    assert r.status_code == 200 and r.json() == {"removed": 1}
+    session.expire_all()
+    reports = session.scalars(select(m.ForensicReport)).all()
+    assert len(reports) == 2 and all(x.original_body is None for x in reports)
+    assert all(x.original_headers for x in reports)
+    entry = session.scalars(select(m.AuditLog).where(m.AuditLog.action == "ruf_bodies_purged")).one()
+    assert entry.detail == {"removed": 1} and entry.user
+    detail = admin.get(f"/api/forensic/{reports[0].id}").json()
+    assert detail["body_stored"] is False
+    assert admin.post("/api/forensic/purge-bodies").json() == {"removed": 0}

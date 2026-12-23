@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from dmarc.dnscheck.findings import Finding
-from dmarc.dnscheck.resolver import DnsLookupError, NoData, NxDomain, Resolver, TempError
+from dmarc.dnscheck.resolver import NoData, NxDomain, Resolver, TempError
 
 LOOKUP_LIMIT = 10
 VOID_LIMIT = 2

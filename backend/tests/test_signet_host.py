@@ -5,12 +5,15 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import shutil
 import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+if not (ROOT / "scripts" / "signet").exists():
+    pytest.skip("needs the repository checkout (scripts/signet): runs in CI, not in the image", allow_module_level=True)
 _loader = importlib.machinery.SourceFileLoader("signet_script", str(ROOT / "scripts" / "signet"))
 _spec = importlib.util.spec_from_loader("signet_script", _loader)
 signet = importlib.util.module_from_spec(_spec)
@@ -244,6 +247,7 @@ def test_successful_update(install, capsys):
     assert host.index("build") < host.index("stop", "worker") < host.index("backup", "now") < host.index("checkout")
     assert host.did("--build-arg", "SIGNET_VERSION=1.1.0")
     assert host.did("up", "--force-recreate", "backup")                  # picks up the new backup.sh
+    assert host.did("image", "rm", "dmarc-app:test")                     # stale cli image is rebuilt on next use
     st = state(install)
     assert st["current"] == "v1.1.0" and st["previous"]["tag"] == "v1.0.0" and st["previous"]["backup"].endswith("-pre-1.1.0.dump")
     assert st["last_update"]["result"] == "updated"
@@ -505,6 +509,8 @@ class RealGitHost(FakeHost):
 
 @pytest.fixture
 def real_install(tmp_path):
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
     origin, work, d = tmp_path / "origin.git", tmp_path / "work", tmp_path / "install"
     sh("git", "init", "-q", "--bare", "-b", "main", str(origin))
     sh("git", "init", "-q", "-b", "main", str(work))
@@ -516,13 +522,17 @@ def real_install(tmp_path):
     (work / "scripts" / "signet").write_text("# v1\n")
     (work / ".env.example").write_text(EXAMPLE_OLD)
     (work / "CHANGELOG.md").write_text(CHANGELOG)
-    sh("git", "add", "-A", cwd=work); sh("git", "commit", "-qm", "1.0.0", cwd=work); sh("git", "tag", "-a", "v1.0.0", "-m", "1.0.0", cwd=work)
+    sh("git", "add", "-A", cwd=work)
+    sh("git", "commit", "-qm", "1.0.0", cwd=work)
+    sh("git", "tag", "-a", "v1.0.0", "-m", "1.0.0", cwd=work)
     (work / ".env.example").write_text(EXAMPLE_NEW)
-    sh("git", "commit", "-qam", "1.1.0", cwd=work); sh("git", "tag", "-a", "v1.1.0", "-m", "1.1.0", cwd=work)
+    sh("git", "commit", "-qam", "1.1.0", cwd=work)
+    sh("git", "tag", "-a", "v1.1.0", "-m", "1.1.0", cwd=work)
     # A tag that is not on main must never be installed.
     sh("git", "checkout", "-q", "-b", "experiment", cwd=work)
     (work / "docker-compose.yml").write_text("name: dmarc\n# experiment\n")
-    sh("git", "commit", "-qam", "experiment", cwd=work); sh("git", "tag", "-a", "v9.0.0", "-m", "not on main", cwd=work)
+    sh("git", "commit", "-qam", "experiment", cwd=work)
+    sh("git", "tag", "-a", "v9.0.0", "-m", "not on main", cwd=work)
     sh("git", "push", "-q", str(origin), "main", "experiment", "--tags", cwd=work)
     sh("git", "clone", "-q", str(origin), str(d))
     sh("git", "checkout", "-q", "--detach", "v1.0.0", cwd=d)

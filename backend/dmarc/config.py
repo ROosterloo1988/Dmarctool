@@ -21,7 +21,9 @@ class Settings(BaseSettings):
     max_nesting_depth: int = 2  # e.g. zip containing a .gz
 
     # --- Forensic (RUF) privacy ----------------------------------------------------------
-    ruf_store_body: bool = True  # keeps the original body (personal data) for the retention period
+    # Keep the body of reported mail (personal data) for the retention period. Off by default since
+    # 1.1.0: headers are enough for the analysis. DMARC_RUF_STORE_BODY=true switches it on.
+    ruf_store_body: bool = False
     ruf_retention_days: int = 30
 
     # --- Aggregate (RUA) retention -------------------------------------------------------

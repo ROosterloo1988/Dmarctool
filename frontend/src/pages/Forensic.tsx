@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { api, qs } from "../api";
+import { api, post, qs } from "../api";
 import { Card, Empty, ErrorBox, Loading, Pill, ResultPill } from "../components/ui";
 import { useApp } from "../context";
 import { date, dateTime } from "../format";
@@ -14,6 +14,40 @@ interface FRow {
 interface Campaign {
   source_ip: string | null; subject: string; reports: number; first_seen: string | null; last_seen: string | null;
   reporters: number; latest_id: number; from_example: string | null; as_org: string | null; country: string | null; ptr: string | null;
+}
+
+interface Storage { store_body: boolean; bodies_stored: number; retention_days: number }
+
+/** Shows whether message bodies (personal data) are kept, and lets an admin remove the stored ones. */
+function BodyStorage() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["forensic-storage"], queryFn: () => api<Storage>("/api/forensic/storage") });
+  const purge = useMutation({
+    mutationFn: () => post<{ removed: number }>("/api/forensic/purge-bodies"),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["forensic"] }).then(() => qc.invalidateQueries({ queryKey: ["forensic-storage"] })),
+  });
+  if (!q.data) return null;
+  const { store_body, bodies_stored, retention_days } = q.data;
+  if (!store_body && bodies_stored === 0 && !purge.isSuccess) return null;
+  return (
+    <div className={`alert ${store_body ? "alert-warning" : "alert-info"} row`} style={{ marginBottom: 16, flexWrap: "wrap" }}>
+      <span style={{ flex: "1 1 320px" }}>
+        {store_body
+          ? `Message bodies are stored for ${retention_days} days (DMARC_RUF_STORE_BODY=true). `
+          : "New reports are stored without the message body. "}
+        {purge.isSuccess
+          ? `Removed ${purge.data.removed} stored ${purge.data.removed === 1 ? "body" : "bodies"}.`
+          : bodies_stored > 0 && `${bodies_stored} ${bodies_stored === 1 ? "report has" : "reports have"} a stored body.`}
+      </span>
+      {bodies_stored > 0 && (
+        <button className="btn btn-ghost btn-danger" type="button" disabled={purge.isPending}
+                onClick={() => confirm(`Remove the stored body of ${bodies_stored} ${bodies_stored === 1 ? "report" : "reports"}? Headers and analysis are kept. This cannot be undone.`) && purge.mutate()}>
+          Remove stored bodies
+        </button>
+      )}
+      {purge.isError && <ErrorBox error={purge.error} />}
+    </div>
+  );
 }
 
 export function Forensic() {
@@ -37,6 +71,7 @@ export function Forensic() {
         <h1>Failure reports (RUF)</h1>
         <span className="muted">Personal data — admins only, deleted automatically after the retention period</span>
       </div>
+      <BodyStorage />
       <Card>
         <div className="filters" style={{ marginBottom: 12 }}>
           {!filtered && (

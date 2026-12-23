@@ -9,7 +9,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from dmarc.config import Settings
-from dmarc.db.models import AuditLog, User
+from dmarc.db.models import AuditLog
 
 
 def get_settings_dep(request: Request) -> Settings:
