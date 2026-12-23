@@ -326,3 +326,33 @@ def test_code_exchange_sends_assertion_and_no_secret(portal_settings, monkeypatc
     assert body["client_assertion_type"] == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
     assert token_facts(body["client_assertion"]).audience == "api://AzureADTokenExchange"
     assert "client_secret" not in body and "authorization" not in {k.lower() for k in post.headers}
+
+
+def test_worker_fetch_and_notification_with_managed_identity(session, sessions, s, monkeypatch, fake_graph):
+    """The production mailbox factory with a managed identity: fetch, move and send, without secret or certificate."""
+    from dmarc import worker
+    from dmarc.alerts import send_test
+    from dmarc.fetcher import run_fetch
+    from dmarc.graph import GraphMailbox as RealMailbox
+    from tests.conftest import fixture_bytes
+
+    imds = FakeImds()
+    monkeypatch.setattr(identity, "_default_http", lambda: imds)
+    monkeypatch.setattr(worker, "GraphMailbox",
+                        lambda address, token, settings: RealMailbox(address, token, settings,
+                                                                     http=httpx.Client(transport=fake_graph.transport())))
+    s.graph_certificate_path = "/run/secrets/dmarc/graph-cert.pem"  # present, but must not be used
+    set_value(session, "graph.auth_mode", "managed_identity")
+    set_value(session, "graph.managed_identity_client_id", MI)
+    set_value(session, "mailbox.address", "dmarc@example.com")
+    set_value(session, "notify.recipients", "it@example.com")
+    session.commit()
+    fake_graph.add_message(fixture_bytes("rua", "google.eml"), "google")
+
+    factory = worker.default_mailbox_factory(s, sessions)
+    stats = run_fetch(sessions, factory, s)
+    assert stats.processed == 1 and stats.moved == 1 and fake_graph.in_folder("Verwerkt")
+    assert send_test(session, factory, s) == ["it@example.com"] and fake_graph.sent
+    sent_tokens = {r.headers["authorization"] for r in fake_graph.requests}
+    assert all(token_facts(t.split()[1]).app_id == MI for t in sent_tokens)
+    assert {c[1]["client_id"] for c in imds.calls} == {MI}
