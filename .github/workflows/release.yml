@@ -1,0 +1,116 @@
+# Publishes a release when a tag vMAJOR.MINOR.PATCH is pushed (see docs/releases.md).
+# Servers update with `sudo signet update`, which builds the image locally from the tag.
+# Publishing an image to GHCR is optional: set the repository variable SIGNET_PUBLISH_IMAGE=true.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dmarc
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: dmarc_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dmarc -d dmarc_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag matches the version, is on main and has release notes
+        run: |
+          python3 scripts/release_check.py "$GITHUB_REF_NAME" --notes-out release-notes.md
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          node scripts/check-contrast.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests (with PostgreSQL)
+        working-directory: backend
+        env:
+          DMARC_TEST_DATABASE_URL: postgresql+psycopg://dmarc:ci-only-password@localhost:5432/dmarc_test
+        run: |
+          pip install './[dev]'
+          pytest -q -rs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  release:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Signet ${GITHUB_REF_NAME#v}" --notes-file release-notes.md
+
+  image:
+    needs: test
+    if: vars.SIGNET_PUBLISH_IMAGE == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Image name (lower case)
+        id: name
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/signet" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: true
+          build-args: SIGNET_VERSION=${{ steps.name.outputs.version }}
+          tags: ${{ steps.name.outputs.image }}:${{ github.ref_name }}
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

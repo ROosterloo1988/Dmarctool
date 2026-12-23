@@ -24,6 +24,12 @@ RUN pip install '.[dev]'
 COPY backend/alembic.ini ./
 COPY backend/tests ./tests
 
+# Read by `signet` on the host (docker inspect) to see which version a container runs.
+ARG SIGNET_VERSION=dev
+LABEL org.opencontainers.image.title="Signet" \
+      org.opencontainers.image.description="DMARC monitoring & enforcement" \
+      org.opencontainers.image.version="${SIGNET_VERSION}"
+
 RUN mkdir -p /data/geoip && chown app /data/geoip
 USER app
 ENTRYPOINT ["dmarc"]

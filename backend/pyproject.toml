@@ -1,6 +1,6 @@
 [project]
 name = "dmarc"
-version = "0.1.0"
+dynamic = ["version"]
 description = "DMARC aggregate (RUA) and forensic (RUF) report processing"
 requires-python = ">=3.12"
 dependencies = [
@@ -32,6 +32,9 @@ dmarc = "dmarc.cli:main"
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = {attr = "dmarc.version.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["dmarc*"]
