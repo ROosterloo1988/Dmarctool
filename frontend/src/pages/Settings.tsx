@@ -6,7 +6,7 @@ import { useApp } from "../context";
 import { ago, dateTime, num } from "../format";
 import type { SettingEntry } from "../types";
 
-type FieldType = "text" | "email" | "number" | "bool" | "list";
+type FieldType = "text" | "email" | "number" | "bool" | "list" | "select";
 
 const NOTIFY_FIELDS: { key: string; type: FieldType; help?: string }[] = [
   { key: "notify.recipients", type: "list", help: "One or more addresses, separated by commas or new lines (a distribution list works too)." },
@@ -26,7 +26,8 @@ const FIELDS: { key: string; type: FieldType; help?: string }[] = [
   { key: "mailbox.enabled", type: "bool" },
 ];
 
-function SettingRow({ k, entry, type, help }: { k: string; entry: SettingEntry; type: string; help?: string }) {
+function SettingRow({ k, entry, type, help, options }: { k: string; entry: SettingEntry; type: string; help?: string;
+                                                      options?: [string, string][] }) {
   const qc = useQueryClient();
   const show = (v: unknown) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join(", ") : String(v));
   const [value, setValue] = useState<string>(show(entry.value));
@@ -48,6 +49,10 @@ function SettingRow({ k, entry, type, help }: { k: string; entry: SettingEntry; 
       <div className="row">
         {type === "bool" ? (
           <select id={k} value={value} onChange={(e) => setValue(e.target.value)}><option value="true">Yes</option><option value="false">No</option></select>
+        ) : type === "select" && options ? (
+          <select id={k} value={value} onChange={(e) => setValue(e.target.value)}>
+            {options.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+          </select>
         ) : type === "list" ? (
           <textarea id={k} rows={2} value={value} onChange={(e) => setValue(e.target.value)} style={{ maxWidth: 520 }} placeholder="it@example.com, security@example.com" />
         ) : (
@@ -105,13 +110,22 @@ function Notifications({ settings }: { settings: Record<string, SettingEntry> })
 }
 
 interface GraphStatus {
-  tenant_id: SettingEntry; client_id: SettingEntry;
+  tenant_id: SettingEntry; client_id: SettingEntry; auth_mode: SettingEntry; managed_identity_client_id: SettingEntry;
+  effective_mode: "managed_identity" | "certificate" | "client_secret" | "automatic";
   client_secret: { stored: boolean; readable: boolean | null; updated_by: string | null; updated_at: string | null; environment: boolean };
-  certificate_configured: boolean; credential_source: "portal" | "environment-certificate" | "environment-secret" | "none"; ready: boolean;
+  certificate_configured: boolean; credential_source: "portal" | "environment-certificate" | "environment-secret" | "managed-identity" | "none"; ready: boolean;
 }
 interface TestResult { ok: boolean; steps: { step: string; ok: boolean | null; detail: string }[] }
 
+const AUTH_MODES: [string, string][] = [
+  ["", "Automatic (previous behaviour)"],
+  ["managed_identity", "Managed identity of the VM (recommended)"],
+  ["certificate", "App registration with certificate"],
+  ["client_secret", "App registration with client secret"],
+];
+
 const SOURCE_LABEL: Record<GraphStatus["credential_source"], string> = {
+  "managed-identity": "user-assigned managed identity of the VM",
   portal: "client secret stored in the portal",
   "environment-certificate": "certificate from the server environment (.env)",
   "environment-secret": "client secret from the server environment (.env)",
@@ -131,11 +145,13 @@ function GraphConnection() {
   if (status.isError) return <ErrorBox error={status.error} />;
   const g = status.data!;
   const cs = g.client_secret;
+  const usesIdentity = g.effective_mode === "managed_identity";
 
   return (
     <Card title="Microsoft 365 connection" actions={<button className="btn" onClick={() => test.mutate()} disabled={test.isPending || !g.ready}>{test.isPending ? "Testing…" : "Test connection"}</button>}>
       <p className="muted" style={{ marginTop: 0 }}>
-        The app registration used to read the DMARC mailbox and send notifications (see docs/app-registratie.md).
+        How the worker reads the DMARC mailbox and sends notifications: a managed identity of the VM (recommended,
+        docs/managed-identity.md) or an app registration (docs/app-registratie.md).
         Values here take precedence over the server environment. Changes take effect without a restart.
       </p>
       <div className="row" style={{ marginBottom: 12 }}>
@@ -149,9 +165,21 @@ function GraphConnection() {
       )}
       {test.isError && <div style={{ marginBottom: 12 }}><ErrorBox error={test.error} /></div>}
       <div className="stack" style={{ gap: 12 }}>
+        <SettingRow k="graph.auth_mode" entry={g.auth_mode} type="select" options={AUTH_MODES}
+                    help="With an explicit method only that method is used; there is no silent fallback to another one." />
+        {usesIdentity ? (
+          <>
+            <SettingRow k="graph.managed_identity_client_id" entry={g.managed_identity_client_id} type="text"
+                        help="Client ID of the user-assigned managed identity attached to the VM (Azure portal → Managed Identities → the identity → Client ID)" />
+            <p className="muted small" style={{ margin: 0 }}>
+              No client secret or certificate is used. The identity must be attached to the VM and registered in Exchange Online
+              with access to this mailbox only (docs/managed-identity.md).
+            </p>
+          </>
+        ) : (<>
         <SettingRow k="graph.tenant_id" entry={g.tenant_id} type="text" help="Entra admin center → App registrations → your app → Overview → Directory (tenant) ID" />
         <SettingRow k="graph.client_id" entry={g.client_id} type="text" help="Application (client) ID on the same Overview page" />
-        <form className="stack" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        {g.effective_mode !== "certificate" && <form className="stack" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
           <label className="field" htmlFor="graph-secret"><span><strong style={{ color: "var(--text)" }}>Client secret</strong> <span className="mono">graph.client_secret</span></span></label>
           {cs.stored ? (
             cs.readable === false
@@ -170,7 +198,8 @@ function GraphConnection() {
           </div>
           <span className="muted small">The secret is stored encrypted and is never shown again — not to administrators either. Entra secrets expire (max. 24 months): replace it here in time.</span>
           {save.isError && <ErrorBox error={save.error} />}
-        </form>
+        </form>}
+        </>)}
       </div>
     </Card>
   );
