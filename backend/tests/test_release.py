@@ -91,3 +91,13 @@ def test_image_installs_only_from_uv_lock():
     assert dockerfile.count("pip install --require-hashes --no-deps") == 2
     assert "ghcr.io/astral-sh/uv:" in dockerfile and "@sha256:" in dockerfile  # pinned
     assert not list((ROOT / "backend").glob("requirements*.lock"))
+
+
+def test_processing_page_lists_every_worker_job():
+    import re
+
+    from dmarc.worker import JOBS
+
+    src = (ROOT / "frontend" / "src" / "pages" / "Processing.tsx").read_text()
+    labels = re.search(r"const JOB_LABEL[^{]*\{([^}]*)\}", src).group(1)
+    assert set(re.findall(r"(\w+):", labels)) == set(JOBS)
