@@ -114,8 +114,12 @@ class Worker:
                 due.append("enrich")
             if older_than("dnscheck", self.settings.dns_check_minutes):
                 due.append("dnscheck")
-            if self.settings.geoip_auto_download and older_than("geoip", 24 * 60):
-                due.append("geoip")
+            if self.settings.geoip_auto_download:
+                from dmarc.geoip import files_present
+
+                # Daily check; hourly while the files are missing (a fresh container has none).
+                if older_than("geoip", 24 * 60 if files_present(self.settings) else 60):
+                    due.append("geoip")
             if older_than("alerts", self.settings.notify_minutes):
                 due.append("alerts")
             if get_value(session, "updates.check_enabled", self.settings) and older_than("updatecheck", 24 * 60):
@@ -303,6 +307,44 @@ def heartbeat_age_seconds(settings: Settings) -> float | None:
         return time.time() - os.path.getmtime(settings.worker_heartbeat_path)
     except OSError:
         return None
+
+
+def worker_healthy(settings: Settings) -> tuple[bool, str]:
+    age = heartbeat_age_seconds(settings)
+    limit = settings.worker_stale_minutes * 60
+    if age is None:
+        return False, "worker: no heartbeat yet"
+    return age <= limit, f"worker: last heartbeat {int(age)}s ago (limit {limit}s)"
+
+
+def serve_health(settings: Settings, port: int, host: str = "0.0.0.0"):
+    """A small HTTP health endpoint in a background thread; returns the server (to stop it in tests).
+
+    It only says whether the heartbeat is fresh: no data, no details beyond the age.
+    """
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 (http.server API)
+            if self.path.split("?")[0] != "/healthz":
+                self.send_error(404)
+                return
+            ok, text = worker_healthy(settings)
+            body = (text + "\n").encode()
+            self.send_response(200 if ok else 503)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):  # probes every few seconds: keep the log quiet
+            pass
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    threading.Thread(target=server.serve_forever, name="worker-health", daemon=True).start()
+    log.info("worker health endpoint on port %s", port)
+    return server
 
 
 def queue_job(session: Session, job: str, requested_by: str | None = None) -> JobRun:

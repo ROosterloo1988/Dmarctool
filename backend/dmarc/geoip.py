@@ -76,6 +76,11 @@ def _open(path: str | None):
         return None
 
 
+def files_present(settings: Settings | None = None) -> bool:
+    s = settings or get_settings()
+    return all((Path(s.geoip_dir) / name).exists() for name in FILES.values())
+
+
 def needs_update(settings: Settings | None = None, now: datetime | None = None) -> bool:
     s = settings or get_settings()
     now = now or datetime.now(UTC)

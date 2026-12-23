@@ -1,9 +1,14 @@
-"""User-assigned managed identities on the Azure VM (via IMDS), using MSAL.
+"""User-assigned managed identities, using MSAL.
 
-Two uses:
+Where the token comes from depends on where Signet runs; MSAL picks it itself:
+- an Azure VM (Docker Compose): the Instance Metadata Service (IMDS, 169.254.169.254);
+- Azure Container Apps: the local identity endpoint in ``IDENTITY_ENDPOINT``/``IDENTITY_HEADER``.
+
+Uses:
 - mailbox: an app-only token for Microsoft Graph (resource ``https://graph.microsoft.com``);
 - portal sign-in: a token for ``api://AzureADTokenExchange``, presented to Entra ID as the
-  client assertion of the portal app registration (federated identity credential).
+  client assertion of the portal app registration (federated identity credential);
+- database (optional): a token for Azure Database for PostgreSQL, used as the password.
 
 Errors are translated into messages an administrator can act on. Tokens are never logged.
 """
@@ -23,6 +28,7 @@ IMDS_HOST = "169.254.169.254"
 IMDS_INSTANCE_URL = f"http://{IMDS_HOST}/metadata/instance?api-version=2021-02-01"
 GRAPH_RESOURCE = "https://graph.microsoft.com"
 TOKEN_EXCHANGE_AUDIENCE = "api://AzureADTokenExchange"
+POSTGRES_RESOURCE = "https://ossrdbms-aad.database.windows.net"
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 
 
@@ -32,6 +38,20 @@ class IdentityError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+def on_container_apps() -> bool:
+    """True inside Azure Container Apps (or App Service): tokens come from IDENTITY_ENDPOINT."""
+    import os
+
+    return bool(os.environ.get("IDENTITY_ENDPOINT") and os.environ.get("IDENTITY_HEADER"))
+
+
+def _attach_hint() -> str:
+    if on_container_apps():
+        return ("Assign it to this container app: az containerapp identity assign --user-assigned "
+                "<resource id> (or in the Bicep template)")
+    return "Attach it with: az vm identity assign --identities <resource id>"
 
 
 def _default_http():
@@ -47,15 +67,22 @@ def _translate(result: dict[str, Any], client_id: str) -> IdentityError:
     desc = str(result.get("error_description") or "")
     first = desc.splitlines()[0] if desc else ""
     low = desc.lower()
-    if "identity not found" in low or "no managed identity" in low or "not assigned" in low:
+    # IMDS wording, and the App Service/Container Apps wording ("Unable to load the proper Managed Identity").
+    if any(k in low for k in ("identity not found", "no managed identity", "not assigned",
+                              "unable to load the proper managed identity")):
         return IdentityError(
             "identity_not_attached",
-            f"Managed identity {client_id} is not attached to this VM (IMDS: {first or error}). "
-            "Attach it with: az vm identity assign --identities <resource id>")
-    return IdentityError("imds_error", f"IMDS refused the token request: {error}: {first}".strip())
+            f"Managed identity {client_id} is not attached here ({first or error}). {_attach_hint()}")
+    source = "The identity endpoint" if on_container_apps() else "IMDS"
+    return IdentityError("imds_error", f"{source} refused the token request: {error}: {first}".strip())
 
 
 def _unreachable(exc: Exception) -> IdentityError:
+    if on_container_apps():
+        return IdentityError(
+            "imds_unreachable",
+            f"The Container Apps identity endpoint is not reachable: {type(exc).__name__}. "
+            "Is a user-assigned identity assigned to this container app?")
     return IdentityError(
         "imds_unreachable",
         f"The Azure Instance Metadata Service ({IMDS_HOST}) is not reachable: {type(exc).__name__}. "
@@ -93,7 +120,7 @@ class ManagedIdentityToken:
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
                 raise _unreachable(exc) from None
             except requests.exceptions.RequestException as exc:
-                raise IdentityError("imds_error", f"IMDS request failed: {type(exc).__name__}") from None
+                raise IdentityError("imds_error", f"Token request failed: {type(exc).__name__}") from None
         if "access_token" not in result:
             raise _translate(result, self.client_id)
         return result["access_token"]

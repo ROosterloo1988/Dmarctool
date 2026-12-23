@@ -3,4 +3,4 @@
 A release is a git tag ``v<__version__>``; see docs/releases.md.
 """
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"

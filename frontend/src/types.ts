@@ -71,5 +71,5 @@ export interface AboutInfo {
   latest: string | null; available: boolean; tag: string | null; url: string | null; published_at: string | null;
   notes: string | null; notes_truncated: boolean;
   checked_at: string | null; last_error: string | null; last_error_at: string | null; check_pending: boolean;
-  check_enabled: boolean; notify_email: boolean; github_token: SecretStatus; update_command: string;
+  check_enabled: boolean; notify_email: boolean; github_token: SecretStatus; update_command: string; deployment: "compose" | "containerapps";
 }

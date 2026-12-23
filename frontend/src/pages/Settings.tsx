@@ -376,8 +376,9 @@ function About({ settings }: { settings: Record<string, SettingEntry> }) {
             {save.isError && <ErrorBox error={save.error} />}
           </form>
           <p className="muted small" style={{ margin: 0 }}>
-            The portal only checks for updates. Installing is done on the server with <span className="mono">sudo signet update</span>;
-            no container can update itself (docs/updaten.md).
+            The portal only checks for updates. No container can update itself: {a.deployment === "containerapps"
+              ? <>install with <span className="mono">deploy/azure/update.sh</span> from Azure Cloud Shell (docs/azure-container-apps.md).</>
+              : <>install on the server with <span className="mono">sudo signet update</span> (docs/updaten.md).</>}
           </p>
         </div>
       </Card>

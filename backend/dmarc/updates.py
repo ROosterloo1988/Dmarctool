@@ -139,6 +139,13 @@ def run_update_check(session: Session, settings: Settings | None = None, now: da
     return result
 
 
+def update_command(s: Settings, version: str | None = None) -> str:
+    """How to install an update where this portal runs (nothing in a container can update itself)."""
+    if s.deployment == "containerapps":
+        return f"deploy/azure/update.sh {version or '<version>'}"
+    return "sudo signet update"
+
+
 def _queue_notification(session: Session, release: Release, s: Settings, now: datetime) -> bool:
     """One entry in the daily summary per new version (never twice for the same version)."""
     from dmarc.alerts import _event, _open
@@ -147,7 +154,7 @@ def _queue_notification(session: Session, release: Release, s: Settings, now: da
         return False
     _event(session, "*", "update", "info", f"update:{release.version}",
            f"{PRODUCT_NAME} {release.version} is available (you run {__version__})",
-           "Install it on the server with: sudo signet update\n"
+           f"Install it with: {update_command(s, release.version)}\n"
            "Release notes: Settings → About in the portal.", f"{s.public_url}/settings#about",
            immediate=False, now=now)
     return True

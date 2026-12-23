@@ -530,7 +530,7 @@ def test_graph_connection_managed_identity(app, admin, monkeypatch, fake_graph):
     identity._providers.clear()
     monkeypatch.setattr(identity, "_default_http", lambda: FakeImds("not_attached"))
     test = admin.post("/api/graph/test").json()
-    assert test["ok"] is False and "not attached to this VM" in test["steps"][0]["detail"]
+    assert test["ok"] is False and "is not attached here" in test["steps"][0]["detail"]
 
 
 def test_forensic_list_reports_body_storage(admin, data, api_settings):
