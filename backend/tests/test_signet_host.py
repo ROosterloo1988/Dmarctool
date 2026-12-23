@@ -164,6 +164,8 @@ class FakeHost(signet.Runner):
 
     def docker(self, a):
         R = signet.Result
+        if a[:1] == ["info"]:
+            return R(1, "", "Cannot connect to the Docker daemon") if "daemon" in self.fail else R(0, "27.0\n")
         if a[:2] == ["image", "inspect"]:
             ref = a[-1]
             img = self.images.get(ref, ref if ref in self.versions else None)
@@ -363,6 +365,13 @@ def test_local_changes_block_the_update(install, capsys):
     host.dirty = " M docker-compose.yml\n"
     assert run(install, host, "update") == signet.FAILED
     assert "docker-compose.yml" in capsys.readouterr().err and not host.did("fetch")
+
+
+def test_docker_daemon_down_blocks_the_update(install, capsys):
+    host = FakeHost()
+    host.fail.add("daemon")
+    assert run(install, host, "update") == signet.FAILED
+    assert "Docker daemon" in capsys.readouterr().err and not host.did("fetch")
 
 
 def test_wrong_origin_blocks_the_update(install, capsys):

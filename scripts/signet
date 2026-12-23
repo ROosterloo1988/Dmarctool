@@ -289,6 +289,8 @@ class Signet:
             raise Abort(f"only {free_gb:.1f} GB free on {d}; at least {self.cfg.min_free_gb:g} GB is needed")
         if not self.compose("version", timeout=60).ok:
             raise Abort("docker compose does not work on this machine")
+        if not self.docker("info", "--format", "{{.ServerVersion}}", timeout=60).ok:
+            raise Abort("the Docker daemon is not reachable (is Docker running, and are you root?)")
 
     def fetch(self) -> None:
         r = self.git("fetch", "--tags", "--prune", "origin", "+refs/heads/main:refs/remotes/origin/main", check=False)
