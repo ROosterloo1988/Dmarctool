@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # --- Microsoft Graph (secrets: environment only, never in the database) --------------
     graph_tenant_id: str | None = None
     graph_client_id: str | None = None
+    # How the worker authenticates to Graph: managed_identity | certificate | client_secret.
+    # Empty: previous behaviour (portal secret, then certificate, then environment secret).
+    graph_auth_mode: str | None = None
+    graph_managed_identity_client_id: str | None = None  # client ID of the mailbox user-assigned identity
     graph_client_secret: SecretStr | None = None
     graph_certificate_path: str | None = None  # PEM file with private key + certificate
     graph_certificate_password: SecretStr | None = None
@@ -75,6 +79,10 @@ class Settings(BaseSettings):
     oidc_tenant_id: str | None = None  # defaults to graph_tenant_id
     oidc_client_id: str | None = None
     oidc_client_secret: SecretStr | None = None
+    # How the portal app authenticates to Entra ID: federated_identity | client_secret.
+    # Empty: client_secret (previous behaviour). Environment only, like all sign-in settings.
+    oidc_auth_mode: str | None = None
+    oidc_managed_identity_client_id: str | None = None  # client ID of the portal user-assigned identity
     oidc_admin_role: str = "DMARC.Admin"
     oidc_viewer_role: str = "DMARC.Viewer"
     local_login_enabled: bool = False  # break-glass local accounts (create with `dmarc user add`)
