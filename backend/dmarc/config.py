@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     reject_ready_pass_rate: float = 98.0  # % of legitimate mail that must pass DMARC
     significant_messages: int = 10  # minimum failing messages before a source is reported
     min_report_days: int = 14
+    # RFC 9989 section 7.4: p=quarantine for about a month before p=reject.
+    reject_ready_quarantine_days: int = 30
 
     # --- Web UI / authentication -------------------------------------------------------
     secret_key: SecretStr | None = None  # signs session cookies; required for the API
@@ -103,6 +105,12 @@ class Settings(BaseSettings):
     notify_new_source_min_messages: int = 50
     notify_pass_drop_points: float = 5.0
     notify_minutes: int = 15
+    # Self-monitoring: notify when Signet itself stalls.
+    notify_job_failures: int = 3          # a job failing this many times in a row
+    notify_no_reports_days: int = 3       # no aggregate reports for a domain for this many days
+    notify_webhook_format: str = "off"    # off | teams | slack | json (the URL is a secret)
+    worker_heartbeat_path: str = "/tmp/signet-worker-heartbeat"
+    worker_stale_minutes: int = 30        # /healthz?deep=1 and the worker healthcheck
 
     # --- Worker --------------------------------------------------------------------------
     worker_tick_seconds: int = 30

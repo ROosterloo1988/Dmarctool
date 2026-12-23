@@ -4,6 +4,7 @@ import { api, del, patch, post, put } from "../api";
 import { Card, ErrorBox, Loading, Pill, PolicyPill } from "../components/ui";
 import { useApp } from "../context";
 import { ago, dateTime, num } from "../format";
+import { BRAND } from "../brand";
 import type { AboutInfo, SettingEntry } from "../types";
 
 type FieldType = "text" | "email" | "number" | "bool" | "list" | "select";
@@ -14,6 +15,8 @@ const NOTIFY_FIELDS: { key: string; type: FieldType; help?: string }[] = [
   { key: "notify.digest_hour_utc", type: "number", help: "06 UTC = 07:00 (winter) / 08:00 (summer) Dutch time. New DNS errors are always sent immediately." },
   { key: "notify.new_source_min_messages", type: "number" },
   { key: "notify.pass_drop_points", type: "number", help: "Compares the last 7 days with the 7 days before." },
+  { key: "notify.job_failures", type: "number", help: "For example fetching mail. Sent immediately, and to the webhook." },
+  { key: "notify.no_reports_days", type: "number", help: "Per domain; parked domains are skipped. Sent immediately, and to the webhook." },
 ];
 
 const FIELDS: { key: string; type: FieldType; help?: string }[] = [
@@ -73,17 +76,64 @@ function SettingRow({ k, entry, type, help, options }: { k: string; entry: Setti
 }
 
 interface Notice { id: number; created_at: string; domain: string; kind: string; severity: string; title: string;
-  immediate: boolean; sent_at: string | null; send_error: string | null }
+  immediate: boolean; sent_at: string | null; send_error: string | null; webhook_sent_at: string | null; webhook_error: string | null }
+interface WebhookStatus { format: "off" | "teams" | "slack" | "json"; configured: boolean; host: string | null;
+  updated_at: string | null; updated_by: string | null }
+
+const WEBHOOK_FORMATS: [string, string][] = [["off", "Off"], ["teams", "Microsoft Teams (Workflows)"], ["slack", "Slack"], ["json", "Other (JSON)"]];
+
+/** Second channel for urgent notifications. The URL holds a token: write-only, only the host is shown. */
+function Webhook({ status, entry }: { status: WebhookStatus; entry: SettingEntry }) {
+  const qc = useQueryClient();
+  const [url, setUrl] = useState("");
+  const refresh = () => qc.invalidateQueries({ queryKey: ["notifications"] });
+  const save = useMutation({ mutationFn: () => put("/api/notifications/webhook", { value: url }), onSuccess: () => { setUrl(""); refresh(); } });
+  const remove = useMutation({ mutationFn: () => del("/api/notifications/webhook"), onSuccess: refresh });
+  const test = useMutation({ mutationFn: () => post<{ sent_to: string }>("/api/notifications/webhook/test") });
+  return (
+    <div className="stack" style={{ gap: 12 }}>
+      <h3 style={{ marginBottom: 0 }}>Webhook (second channel)</h3>
+      <p className="muted small" style={{ margin: 0 }}>
+        Immediate notifications — DNS errors and problems of {BRAND.name} itself — also go to a Teams channel, Slack or another
+        service. You then still hear about it when sending mail fails.
+      </p>
+      <SettingRow k="notify.webhook_format" entry={entry} type="select" options={WEBHOOK_FORMATS} />
+      <form className="stack" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        <label className="field" htmlFor="webhook-url"><span><strong style={{ color: "var(--text)" }}>Webhook URL</strong> <span className="mono">notify.webhook_url</span></span></label>
+        {status.configured
+          ? <div className="row"><Pill tone="good">stored</Pill><span className="muted small">sends to {status.host} · set by {status.updated_by ?? "?"} {ago(status.updated_at)} · the URL cannot be displayed again</span></div>
+          : <span className="muted small">No URL stored yet.</span>}
+        <div className="row">
+          <input id="webhook-url" type="password" autoComplete="off" value={url} onChange={(e) => setUrl(e.target.value)}
+                 placeholder={status.configured ? "Enter a new URL to replace it" : "https://…"} style={{ minWidth: 340 }} />
+          <button className="btn btn-primary" type="submit" disabled={!url.trim() || save.isPending}>{status.configured ? "Replace" : "Save"}</button>
+          {status.configured && <>
+            <button className="btn" type="button" disabled={test.isPending || status.format === "off"} onClick={() => test.mutate()}>Send test</button>
+            <button className="btn btn-ghost btn-danger" type="button" disabled={remove.isPending}
+                    onClick={() => confirm("Remove the webhook URL?") && remove.mutate()}>Remove</button>
+          </>}
+          {save.isSuccess && <Pill tone="good">saved</Pill>}
+        </div>
+        <span className="muted small">
+          Stored encrypted, because the URL contains a token. The server needs outbound HTTPS to {status.host ?? "the webhook host"} (proxy/NSG).
+        </span>
+        {test.isSuccess && <div className="alert alert-good">Test sent to {test.data.sent_to}.</div>}
+        {(save.isError || remove.isError || test.isError) && <ErrorBox error={save.error ?? remove.error ?? test.error} />}
+      </form>
+    </div>
+  );
+}
 
 function Notifications({ settings }: { settings: Record<string, SettingEntry> }) {
   const qc = useQueryClient();
-  const list = useQuery({ queryKey: ["notifications"], queryFn: () => api<{ open_problems: number; items: Notice[] }>("/api/notifications?limit=20") });
+  const list = useQuery({ queryKey: ["notifications"], queryFn: () => api<{ open_problems: number; webhook: WebhookStatus; items: Notice[] }>("/api/notifications?limit=20") });
   const test = useMutation({ mutationFn: () => post<{ sent_to: string[] }>("/api/notifications/test"),
                              onSettled: () => qc.invalidateQueries({ queryKey: ["notifications"] }) });
   return (
     <Card title="Notifications" actions={<button className="btn" onClick={() => test.mutate()} disabled={test.isPending}>Send test mail</button>}>
       <p className="muted" style={{ marginTop: 0 }}>
-        Sent from the DMARC mailbox. <strong>Immediately:</strong> new DNS errors (e.g. a second DMARC record, broken SPF).
+        Sent from the DMARC mailbox. <strong>Immediately:</strong> new DNS errors (e.g. a second DMARC record, broken SPF),
+        a job that keeps failing and a domain that stopped receiving reports.
         <strong> Daily summary:</strong> DNS warnings, resolved problems, new unknown senders and drops of the pass rate.
         Each problem is reported once until it is resolved.
       </p>
@@ -91,6 +141,7 @@ function Notifications({ settings }: { settings: Record<string, SettingEntry> })
       {test.isError && <div style={{ marginBottom: 12 }}><ErrorBox error={test.error} /></div>}
       <div className="stack" style={{ gap: 12 }}>
         {NOTIFY_FIELDS.map((f) => settings[f.key] && <SettingRow key={f.key} k={f.key} entry={settings[f.key]} type={f.type} help={f.help} />)}
+        {list.data && settings["notify.webhook_format"] && <Webhook status={list.data.webhook} entry={settings["notify.webhook_format"]} />}
       </div>
       <h3>Recent notifications</h3>
       {list.isPending ? <Loading /> : list.isError ? <ErrorBox error={list.error} /> : list.data!.items.length === 0 ? <p className="muted">None yet.</p> : (
@@ -101,7 +152,9 @@ function Notifications({ settings }: { settings: Record<string, SettingEntry> })
               <td className="small">{dateTime(n.created_at)}</td><td>{n.domain === "*" ? "–" : n.domain}</td>
               <td><Pill tone={n.severity === "critical" ? "critical" : n.severity === "warning" ? "warning" : "info"}>{n.severity}</Pill> {n.title}</td>
               <td className="small">{n.sent_at ? `${n.immediate ? "sent immediately" : "in summary"} · ${dateTime(n.sent_at)}`
-                : n.send_error ? <span style={{ color: "var(--critical-ink)" }}>failed: {n.send_error}</span> : n.immediate ? "pending" : "waiting for summary"}</td>
+                : n.send_error ? <span style={{ color: "var(--critical-ink)" }}>failed: {n.send_error}</span> : n.immediate ? "pending" : "waiting for summary"}
+                {n.webhook_sent_at ? <div className="muted">webhook · {dateTime(n.webhook_sent_at)}</div>
+                  : n.webhook_error && <div style={{ color: "var(--critical-ink)" }}>webhook failed: {n.webhook_error}</div>}</td>
             </tr>
           ))}</tbody>
         </table></div>

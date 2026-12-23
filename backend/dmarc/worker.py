@@ -70,6 +70,7 @@ class Worker:
         resolver: Resolver | None = None,
         geoip_downloader: Callable[[Settings], dict] | None = None,
         update_client: httpx.Client | None = None,
+        webhook_client: httpx.Client | None = None,
     ):
         self.engine = engine
         self.settings = settings or get_settings()
@@ -79,6 +80,7 @@ class Worker:
         self.resolver = resolver
         self.geoip_downloader = geoip_downloader
         self.update_client = update_client  # None: a fresh httpx client per check (tests pass a mock)
+        self.webhook_client = webhook_client
         self.stop_event = threading.Event()
 
     def _resolver(self) -> Resolver:
@@ -156,7 +158,7 @@ class Worker:
             elif job == "alerts":
                 from dmarc.alerts import run_alerts
 
-                result = run_alerts(session, self.mailbox_factory, self.settings, self.now())
+                result = run_alerts(session, self.mailbox_factory, self.settings, self.now(), self.webhook_client)
             elif job == "updatecheck":
                 from dmarc.updates import run_update_check
 
@@ -229,6 +231,26 @@ class Worker:
             done.append(self.run_job(job))
         return done
 
+    def heartbeat(self, active: bool = True) -> None:
+        """Signs of life: a file for the container healthcheck and, when active, a row in the database
+        (shown in the UI and checked by /healthz?deep=1). Failures here never stop the worker."""
+        touch_heartbeat(self.settings)
+        if not active:
+            return
+        try:
+            from dmarc.db.models import WorkerHeartbeat
+            from dmarc.version import __version__
+
+            with self.sessions() as session:
+                hb = session.get(WorkerHeartbeat, 1)
+                if hb is None:
+                    session.add(WorkerHeartbeat(id=1, seen_at=self.now(), version=__version__))
+                else:
+                    hb.seen_at, hb.version = self.now(), __version__
+                session.commit()
+        except Exception:
+            log.exception("writing the worker heartbeat failed")
+
     def recover_stale(self) -> None:
         """Runs left 'running' by a crashed worker are marked as errors."""
         with self.sessions() as session:
@@ -247,18 +269,40 @@ class Worker:
                 if lock_conn.execute(text("SELECT pg_try_advisory_lock(:id)"), {"id": WORKER_LOCK_ID}).scalar():
                     break
                 log.info("another worker holds the lock; standing by")
+                self.heartbeat(active=False)
                 self.stop_event.wait(30)
             if self.stop_event.is_set():
                 return
             log.info("worker active (tick every %ss)", self.settings.worker_tick_seconds)
             self.recover_stale()
+            self.heartbeat()
             while not self.stop_event.is_set():
                 try:
                     self.tick()
                 except Exception:
                     log.exception("worker tick failed")
+                self.heartbeat()
                 self.stop_event.wait(self.settings.worker_tick_seconds)
         log.info("worker stopped")
+
+
+def touch_heartbeat(settings: Settings) -> None:
+    try:
+        with open(settings.worker_heartbeat_path, "w") as f:
+            f.write(datetime.now(UTC).isoformat())
+    except OSError as exc:
+        log.warning("cannot write heartbeat file %s: %s", settings.worker_heartbeat_path, exc)
+
+
+def heartbeat_age_seconds(settings: Settings) -> float | None:
+    """Age of the heartbeat file (for the container healthcheck); None when there is none."""
+    import os
+    import time
+
+    try:
+        return time.time() - os.path.getmtime(settings.worker_heartbeat_path)
+    except OSError:
+        return None
 
 
 def queue_job(session: Session, job: str, requested_by: str | None = None) -> JobRun:

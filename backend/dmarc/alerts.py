@@ -8,14 +8,20 @@ Detection (every run of the ``alerts`` job):
 - Pass-rate drop: DMARC pass rate of the last 7 days (excluding sources marked as abuse) is at
   least ``notify.pass_drop_points`` lower than the 7 days before (re-notified at most weekly).
 
+- Signet itself: a job that failed ``notify.job_failures`` times in a row, and a domain without
+  aggregate reports for ``notify.no_reports_days`` days. These are sent immediately.
+
 Every problem is reported once (``alert_state``) until it is resolved. Mails are sent through
-Microsoft Graph from the DMARC mailbox (Mail.Send).
+Microsoft Graph from the DMARC mailbox (Mail.Send). Immediate notifications also go to the
+webhook (``notify.webhook_format``), a second channel that keeps working when mail does not.
 """
 
 from __future__ import annotations
 
 import html
 import logging
+
+import httpx
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -29,11 +35,16 @@ from dmarc.config import Settings, get_settings
 from dmarc.db import models as m
 from dmarc.dnscheck.run import latest_check
 from dmarc.graph import GraphMailbox, GraphNotConfigured
+from dmarc.secrets_store import get_secret
 
 log = logging.getLogger(__name__)
 NEW_SOURCE_WINDOW_DAYS = 7
 PASS_WINDOW_DAYS = 7
 DIGEST_KEY = "_digest"
+SYSTEM = "*"  # the "domain" of portal-wide notifications
+WEBHOOK_RETRY_HOURS = 24
+# Jobs whose repeated failure stops Signet from doing its work; the rest is a warning.
+CRITICAL_JOBS = {"fetch", "dnscheck", "enrich", "purge", "alerts"}
 
 
 # --------------------------------------------------------------------------------------
@@ -82,8 +93,83 @@ def detect(session: Session, cfg: NotifyConfig, settings: Settings, now: datetim
         created += _detect_dns(session, d.name, base, now)
         created += _detect_new_sources(session, d.name, cfg, base, now)
         created += _detect_pass_drop(session, d.name, cfg, base, now)
+        if not d.parked:
+            created += _detect_no_reports(session, d, cfg, base, now)
+    created += _detect_job_failures(session, cfg, base, now)
     session.flush()
     return created
+
+
+def _resolve(session: Session, domain: str, key: str, title: str, link: str | None, now: datetime) -> int:
+    st = _state(session, domain, key)
+    if st is None or st.status != "open":
+        return 0
+    st.status, st.resolved_at, st.last_event_at = "resolved", now, now
+    _event(session, domain, "system_resolved", "info", key, title, None, link, immediate=False, now=now)
+    return 1
+
+
+def _last_runs(session: Session, job: str, n: int) -> list[m.JobRun]:
+    return list(session.scalars(select(m.JobRun).where(m.JobRun.job == job, m.JobRun.status.in_(["ok", "error"]))
+                                .order_by(m.JobRun.started_at.desc().nulls_last(), m.JobRun.id.desc()).limit(n)))
+
+
+def failing_jobs(session: Session, n: int, jobs: set[str] | None = None) -> list[str]:
+    """Jobs whose last ``n`` finished runs all failed."""
+    from dmarc.worker import JOBS
+
+    out = []
+    for job in JOBS:
+        if jobs is not None and job not in jobs:
+            continue
+        runs = _last_runs(session, job, n)
+        if len(runs) >= n and all(r.status == "error" for r in runs):
+            out.append(job)
+    return out
+
+
+def _detect_job_failures(session: Session, cfg: NotifyConfig, base: str, now: datetime) -> int:
+    from dmarc.worker import JOBS
+
+    created = 0
+    for job in JOBS:
+        runs = _last_runs(session, job, cfg.job_failures)
+        key = f"system:job:{job}"
+        if runs and runs[0].status == "ok":
+            created += _resolve(session, SYSTEM, key, f"Job {job} works again", f"{base}/processing", now)
+            continue
+        if len(runs) < cfg.job_failures or any(r.status != "error" for r in runs):
+            continue
+        if _open(session, SYSTEM, key, now):
+            critical = job in CRITICAL_JOBS
+            _event(session, SYSTEM, "system", "critical" if critical else "warning", key,
+                   f"Job {job} failed {cfg.job_failures} times in a row",
+                   f"Last error: {(runs[0].error or 'unknown')[:500]}\n"
+                   + ("Until this is fixed Signet does not process new reports or checks."
+                      if critical else "Signet keeps working, but this job does not."),
+                   f"{base}/processing", immediate=True, now=now)
+            created += 1
+    return created
+
+
+def _detect_no_reports(session: Session, domain: m.Domain, cfg: NotifyConfig, base: str, now: datetime) -> int:
+    last = session.scalar(select(func.max(m.AggregateReport.created_at)).where(m.AggregateReport.domain == domain.name))
+    since = max(x for x in (last, domain.created_at) if x is not None) if (last or domain.created_at) else None
+    key = "system:no_reports"
+    if since is None or now - since < timedelta(days=cfg.no_reports_days):
+        if last is not None:
+            return _resolve(session, domain.name, key, f"Aggregate reports for {domain.name} arrive again",
+                            f"{base}/reports", now)
+        return 0
+    if not _open(session, domain.name, key, now):
+        return 0
+    when = f"since {last:%d %b %Y}" if last else f"since the domain was added ({domain.created_at:%d %b %Y})"
+    _event(session, domain.name, "system", "warning", key,
+           f"No aggregate reports for {domain.name} for {cfg.no_reports_days} days",
+           f"No DMARC aggregate report has arrived {when}. Possible causes: fetching mail fails "
+           "(see Mail processing), the rua= address in the DMARC record changed, or the domain sends very "
+           "little mail.", f"{base}/processing", immediate=True, now=now)
+    return 1
 
 
 def _detect_dns(session: Session, domain: str, base: str, now: datetime) -> int:
@@ -246,14 +332,24 @@ def send(session: Session, events: list[m.AlertEvent], digest: bool, recipients:
 
 
 def run_alerts(session: Session, mailbox_factory: MailboxFactory, settings: Settings | None = None,
-               now: datetime | None = None) -> dict[str, Any]:
+               now: datetime | None = None, webhook_client: httpx.Client | None = None) -> dict[str, Any]:
     s = settings or get_settings()
     now = now or datetime.now(UTC)
     cfg = notify_config(session, s)
     created = detect(session, cfg, s, now)
     result: dict[str, Any] = {"created": created, "immediate_sent": 0, "digest_sent": 0}
-    if not cfg.enabled or not cfg.recipients:
+    hook_url = get_secret(session, "notify.webhook_url", s) if cfg.webhook_format != "off" else None
+    mail_on = cfg.enabled and bool(cfg.recipients)
+    hook_on = cfg.enabled and bool(hook_url)
+    if not mail_on and not hook_on:
         result["skipped"] = "notifications disabled or no recipients"
+        session.commit()
+        return result
+
+    if hook_on:
+        _send_webhook(session, cfg.webhook_format, hook_url, s, now, result, webhook_client)
+    if not mail_on:
+        result["mail_skipped"] = "no recipients"
         session.commit()
         return result
 
@@ -276,6 +372,30 @@ def run_alerts(session: Session, mailbox_factory: MailboxFactory, settings: Sett
                 digest_state.last_event_at = now
     session.commit()
     return result
+
+
+def _send_webhook(session: Session, fmt: str, url: str, s: Settings, now: datetime, result: dict[str, Any],
+                  client: httpx.Client | None) -> None:
+    """Immediate events not yet delivered to the webhook (retried for a day, then given up)."""
+    from dmarc import webhook
+
+    e = m.AlertEvent
+    events = session.scalars(select(e).where(e.immediate.is_(True), e.webhook_sent_at.is_(None), e.kind != "test",
+                                             e.created_at >= now - timedelta(hours=WEBHOOK_RETRY_HOURS))
+                             .order_by(e.created_at)).all()
+    if not events:
+        return
+    try:
+        webhook.send(fmt, url, events, s.public_url.rstrip("/"), client)
+    except webhook.WebhookError as exc:
+        log.error("webhook notification failed: %s", exc)  # never the URL
+        for ev in events:
+            ev.webhook_error = str(exc)[:500]
+        result.setdefault("errors", []).append(f"webhook: {exc}")
+        return
+    for ev in events:
+        ev.webhook_sent_at, ev.webhook_error = now, None
+    result["webhook_sent"] = len(events)
 
 
 def _try_send(session, events, digest, cfg, factory, s, now, result, counter) -> None:
@@ -304,3 +424,21 @@ def send_test(session: Session, mailbox_factory: MailboxFactory, settings: Setti
     session.commit()
     return cfg.recipients
 
+
+
+def send_webhook_test(session: Session, settings: Settings | None = None, requested_by: str | None = None,
+                      now: datetime | None = None, client: httpx.Client | None = None) -> str:
+    """Send a test notification to the configured webhook. Returns the host it went to."""
+    from dmarc import webhook
+
+    s = settings or get_settings()
+    now = now or datetime.now(UTC)
+    cfg = notify_config(session, s)
+    url = get_secret(session, "notify.webhook_url", s)
+    if cfg.webhook_format == "off" or not url:
+        raise ValueError("no webhook configured (choose a format and save a URL)")
+    ev = m.AlertEvent(domain=SYSTEM, kind="test", severity="info", key="test", title="Test notification",
+                      text=f"This is a test message requested by {requested_by or 'an administrator'}. "
+                           "If you can read this, the webhook works.", link=s.public_url, immediate=True, created_at=now)
+    webhook.send(cfg.webhook_format, url, [ev], s.public_url.rstrip("/"), client)
+    return webhook.host_of(url) or ""

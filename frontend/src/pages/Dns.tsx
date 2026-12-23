@@ -9,7 +9,8 @@ interface SpfTerm { term: string; networks: string[]; child?: SpfNode; unresolva
 interface SpfNode { domain: string; record: string | null; error: string | null; terms: SpfTerm[] }
 interface DnsData {
   latest: { checked_at: string; findings: Finding[]; errors: number; warnings: number; result: {
-    dmarc: { records: string[]; tags?: Record<string, string>; effective_policy?: string; rua?: string[]; ruf?: string[]; inherited: boolean; policy_domain: string };
+    dmarc: { records: string[]; tags?: Record<string, string>; effective_policy?: string; rua?: string[]; ruf?: string[]; inherited: boolean; policy_domain: string;
+             testing?: boolean; org_domain?: string; org_domain_psl?: string; tree_walk?: { name: string; records: number }[] };
     spf: { records: string[]; lookups: number; void_lookups: number; tree: SpfNode | null };
     dkim: { selector: string; name: string; status?: string; bits?: number; key_type?: string }[];
   } } | null;
@@ -57,6 +58,17 @@ export function Dns() {
               {l.result.dmarc.records.length ? l.result.dmarc.records.map((r, i) => <pre key={i} className="mono break" style={{ whiteSpace: "pre-wrap" }}>{r}</pre>)
                 : <p className="muted">No record at _dmarc.{domain}</p>}
               {l.result.dmarc.inherited && <p className="muted small">Inherited from {l.result.dmarc.policy_domain}.</p>}
+              {l.result.dmarc.testing && <p className="small"><Pill tone="warning">test mode</Pill> t=y: receivers apply one level lower than the published policy.</p>}
+              {l.result.dmarc.tree_walk && l.result.dmarc.tree_walk.length > 0 && (
+                <details className="small">
+                  <summary>DNS Tree Walk (RFC 9989): organizational domain {l.result.dmarc.org_domain}</summary>
+                  <ul className="plain mono">
+                    {l.result.dmarc.tree_walk.map((w) => <li key={w.name}>{w.name} — {w.records === 0 ? "no record" : w.records === 1 ? "record" : `${w.records} records (ignored)`}</li>)}
+                  </ul>
+                  {l.result.dmarc.org_domain_psl && l.result.dmarc.org_domain_psl !== l.result.dmarc.org_domain &&
+                    <p className="muted">The Public Suffix List gives {l.result.dmarc.org_domain_psl}.</p>}
+                </details>
+              )}
               {(l.result.dmarc.rua?.length ?? 0) > 0 && <p className="small">Aggregate reports to: {l.result.dmarc.rua!.join(", ")}</p>}
             </Card>
             <Card title={<>SPF <span className="muted small">{l.result.spf.lookups}/10 DNS lookups · {l.result.spf.void_lookups} void</span></>}>

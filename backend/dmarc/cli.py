@@ -96,6 +96,20 @@ def cmd_ruf_purge_bodies(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_worker_health(args: argparse.Namespace) -> int:
+    """Container healthcheck: the worker loop has signed in recently."""
+    from dmarc.worker import heartbeat_age_seconds
+
+    settings = get_settings()
+    age = heartbeat_age_seconds(settings)
+    limit = settings.worker_stale_minutes * 60
+    if age is None:
+        print("worker: no heartbeat yet")
+        return 1
+    print(f"worker: last heartbeat {int(age)}s ago (limit {limit}s)")
+    return 0 if age <= limit else 1
+
+
 def cmd_domain(args: argparse.Namespace) -> int:
     from sqlalchemy import select
 
@@ -456,6 +470,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("ruf-purge-bodies", help="remove the stored body of every failure report (personal data)")
     p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     p.set_defaults(func=cmd_ruf_purge_bodies)
+
+    p = sub.add_parser("worker-health", help="healthcheck: exit 0 when the worker signed in recently")
+    p.set_defaults(func=cmd_worker_health)
 
     p = sub.add_parser("domain", help="list or add monitored domains")
     p.add_argument("action", choices=["list", "add"])

@@ -243,7 +243,7 @@ def _record_filters(
     domain: str | None = None, date_from: date | None = Query(None, alias="from"), date_to: date | None = Query(None, alias="to"),
     reporter: str | None = None, result: str | None = Query(None, pattern="^(pass|fail|spf_unaligned|dkim_unaligned)$"),
     source: str | None = None, ip: str | None = None, header_from: str | None = None,
-    disposition: str | None = Query(None, pattern="^(none|quarantine|reject)$"), report: int | None = None,
+    disposition: str | None = Query(None, pattern="^(none|pass|quarantine|reject)$"), report: int | None = None,
 ) -> dict[str, Any]:
     if ip:
         import ipaddress

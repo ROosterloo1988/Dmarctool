@@ -58,7 +58,7 @@ def _parked_checks(domain, dmarc, spf, resolver) -> list[Finding]:
         out.append(Finding("parked", "warning", "parked.spf",
                            "This domain does not send mail, but its SPF record allows senders.",
                            f'Set the SPF record of {domain} to "v=spf1 -all".'))
-    if dmarc.get("effective_policy") != "reject":
+    if dmarc.get("effective_policy") != "reject" or dmarc.get("testing"):
         out.append(Finding("parked", "warning", "parked.dmarc",
                            "A domain that does not send mail should have p=reject.",
                            f'Set _dmarc.{domain} to "v=DMARC1; p=reject; rua=mailto:<report address>".'))

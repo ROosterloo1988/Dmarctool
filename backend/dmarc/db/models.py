@@ -372,7 +372,7 @@ class AlertEvent(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     domain: Mapped[str] = mapped_column(String(253))
-    kind: Mapped[str] = mapped_column(String(32))  # dns | dns_resolved | new_source | pass_drop | test
+    kind: Mapped[str] = mapped_column(String(32))  # dns | dns_resolved | new_source | pass_drop | system | system_resolved | test
     severity: Mapped[str] = mapped_column(String(16))  # critical | warning | info
     key: Mapped[str] = mapped_column(String(255))
     title: Mapped[str] = mapped_column(Text)
@@ -382,8 +382,21 @@ class AlertEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     send_error: Mapped[str | None] = mapped_column(Text)
+    # Second channel (webhook), only for immediate events.
+    webhook_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    webhook_error: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (Index("ix_alert_event_unsent", "sent_at", "created_at"),)
+
+
+class WorkerHeartbeat(Base):
+    """One row: when the active worker last completed a loop (self-monitoring)."""
+
+    __tablename__ = "worker_heartbeat"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    version: Mapped[str | None] = mapped_column(String(32))
 
 
 class SecretSetting(Base):

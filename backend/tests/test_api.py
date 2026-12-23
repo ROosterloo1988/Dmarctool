@@ -183,6 +183,9 @@ def test_viewer_permissions(viewer, data):
         ("get", "/api/forensic", None),
         ("post", "/api/forensic/purge-bodies", None),
         ("get", "/api/forensic/storage", None),
+        ("put", "/api/notifications/webhook", {"value": "https://hooks.example.net/x"}),
+        ("delete", "/api/notifications/webhook", None),
+        ("post", "/api/notifications/webhook/test", None),
         ("get", "/api/users", None),
         ("post", "/api/domains", {"name": "example.org"}),
         ("put", "/api/domains/example.com/sources/sender:flowmailer/classification", {"status": "legit"}),
@@ -549,3 +552,42 @@ def test_purge_forensic_bodies(admin, data, session):
     detail = admin.get(f"/api/forensic/{reports[0].id}").json()
     assert detail["body_stored"] is False
     assert admin.post("/api/forensic/purge-bodies").json() == {"removed": 0}
+
+
+def test_webhook_settings_api(admin, session, app):
+    """The URL holds a token: it is stored encrypted, never returned, never in the audit log."""
+    import httpx
+
+    url = "https://hooks.example.net/workflows/abc?sig=SECRET-TOKEN"
+    assert admin.put("/api/notifications/webhook", json={"value": "http://insecure.example/x"}).status_code == 422
+    r = admin.put("/api/notifications/webhook", json={"value": url})
+    assert r.status_code == 200 and r.json()["configured"] and r.json()["host"] == "hooks.example.net"
+    assert "SECRET-TOKEN" not in r.text
+    assert admin.put("/api/settings/notify.webhook_format", json={"value": "slack"}).status_code == 200
+    n = admin.get("/api/notifications").json()
+    assert n["webhook"]["format"] == "slack" and "SECRET-TOKEN" not in str(n)
+
+    seen = []
+    app.state.webhook_client = httpx.Client(transport=httpx.MockTransport(
+        lambda req: seen.append(req) or httpx.Response(200)))
+    r = admin.post("/api/notifications/webhook/test")
+    assert r.status_code == 200 and r.json() == {"sent_to": "hooks.example.net"} and len(seen) == 1
+    app.state.webhook_client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(404)))
+    r = admin.post("/api/notifications/webhook/test")
+    assert r.status_code == 422 and "HTTP 404" in r.json()["detail"] and "SECRET" not in r.text
+
+    assert admin.delete("/api/notifications/webhook").json()["configured"] is False
+    actions = [(a.action, a.target, str(a.detail)) for a in session.scalars(select(m.AuditLog))]
+    assert ("secret_set", "notify.webhook_url") in [(a, t) for a, t, _ in actions]
+    assert ("secret_delete", "notify.webhook_url") in [(a, t) for a, t, _ in actions]
+    assert not any("SECRET-TOKEN" in str(x) for x in actions)
+
+
+def test_jobs_show_worker_heartbeat(admin, session):
+    from datetime import UTC, datetime
+
+    assert admin.get("/api/jobs").json()["worker"] == {"seen_at": None, "version": None, "stale": True}
+    session.add(m.WorkerHeartbeat(id=1, seen_at=datetime.now(UTC), version="1.2.0"))
+    session.commit()
+    w = admin.get("/api/jobs").json()["worker"]
+    assert w["stale"] is False and w["version"] == "1.2.0"

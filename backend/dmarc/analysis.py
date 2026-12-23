@@ -290,8 +290,9 @@ def readiness(session: Session, domain: str, now: datetime | None = None, settin
     dmarc = (check.result.get("dmarc") if check else None) or {}
     findings = check.findings if check else []
     policy = dmarc.get("effective_policy")
-    pct_tag = str((dmarc.get("tags") or {}).get("pct", "100"))
-    pct = int(pct_tag) if pct_tag.isdigit() else 100
+    testing = bool(dmarc.get("testing"))
+    # The next step is p=reject when quarantine is applied: p=quarantine, or p=reject in test mode.
+    towards_reject = (policy == "quarantine" and not testing) or (policy == "reject" and testing)
 
     legit = [x for x in sources if x.considered_legit]
     # Forwarded / mailing-list failures are excluded: they are expected and not fixable by us.
@@ -303,6 +304,8 @@ def readiness(session: Session, domain: str, now: datetime | None = None, settin
     unknown_failing = [x for x in sources if not x.considered_legit and x.status != "abuse"
                        and x.failing >= s.significant_messages]
     report_days = _report_days(session, domain, now, s.analysis_days)
+    dkim_total = sum(x.messages for x in legit)
+    dkim_rate = round(100.0 * sum(x.dkim_aligned for x in legit) / dkim_total, 1) if dkim_total else None
 
     criteria = [
         {"key": "dmarc_record", "ok": bool(check) and not any(f["check"] == "dmarc" and f["severity"] == "error" for f in findings),
@@ -319,38 +322,73 @@ def readiness(session: Session, domain: str, now: datetime | None = None, settin
          "text": "No legitimate sender has a significant share of failing mail"
                  + (f" (now: {', '.join(x.name for x in failing_legit[:3])})." if failing_legit else ".")},
     ]
+    if towards_reject:
+        # RFC 9989 section 7.4: p=reject MUST NOT rely on SPF alone, and comes after about a month
+        # of p=quarantine.
+        q_days = _quarantine_days(session, domain, now)
+        criteria += [
+            {"key": "dkim", "ok": dkim_rate is not None and dkim_rate >= s.reject_ready_pass_rate,
+             "text": f"At least {s.reject_ready_pass_rate:g}% of legitimate mail is DKIM-signed with your own domain "
+                     f"(now {dkim_rate if dkim_rate is not None else '-'}%); p=reject must not rely on SPF alone."},
+            {"key": "quarantine_period", "ok": q_days >= s.reject_ready_quarantine_days,
+             "text": f"p=quarantine has been applied for at least {s.reject_ready_quarantine_days} days "
+                     f"(now {q_days}, according to the reports)."},
+        ]
     failed = [c for c in criteria if not c["ok"]]
     if not failed:
         status = "ready"
-    elif all(c["key"] in ("data", "pass_rate", "senders") for c in failed) and (pass_rate or 0) >= 90:
+    elif (all(c["key"] in ("data", "pass_rate", "senders", "dkim", "quarantine_period") for c in failed)
+          and (pass_rate or 0) >= 90):
         status = "almost"
     else:
         status = "not_ready"
 
     return {
-        "domain": domain, "status": status, "policy": policy, "pct": pct, "pass_rate": pass_rate,
+        "domain": domain, "status": status, "policy": policy, "testing": testing, "pass_rate": pass_rate,
+        "dkim_rate": dkim_rate,
         "legit_messages": legit_msgs, "total_messages": sum(x.messages for x in sources),
         "report_days": report_days, "criteria": criteria,
         "unknown_failing": [{"key": x.key, "name": x.name, "messages": x.failing} for x in unknown_failing[:10]],
-        "next_step": _next_step(domain, status, policy, pct, dmarc),
+        "next_step": _next_step(domain, status, policy, testing, dmarc),
     }
 
 
-def _next_step(domain: str, status: str, policy: str | None, pct: int, dmarc: dict) -> dict[str, Any] | None:
+def _quarantine_days(session: Session, domain: str, now: datetime, window: int = 90) -> int:
+    """Days in the last ``window`` days whose reports show quarantine being applied.
+
+    That is p=quarantine without test mode, or p=reject in test mode (t=y applies one level lower)."""
+    r = m.AggregateReport
+    applied = ((r.p == "quarantine") & (func.coalesce(r.testing, "n") != "y")) | \
+              ((r.p == "reject") & (r.testing == "y"))
+    return session.scalar(
+        select(func.count(func.distinct(func.date(r.date_begin))))
+        .where(r.domain == domain, r.date_end >= now - timedelta(days=window), applied)) or 0
+
+
+def _next_step(domain: str, status: str, policy: str | None, testing: bool, dmarc: dict) -> dict[str, Any] | None:
+    """The next DMARC record, following RFC 9989: p=none -> p=quarantine; t=y -> p=quarantine -> p=reject."""
     rua = ",".join(f"mailto:{a}" for a in dmarc.get("rua", [])) or "mailto:<report address>"
     base = f"_dmarc.{domain}"
-    if policy == "reject" and pct >= 100:
+    if policy == "reject" and not testing:
         return None
     if status != "ready":
         return None
     if policy in (None, "none"):
         return {"title": f"{domain} is ready for p=quarantine",
-                "text": "All legitimate senders pass DMARC. Start enforcing gradually and keep watching the reports.",
-                "actions": [f'Set {base} to "v=DMARC1; p=quarantine; pct=25; rua={rua}", after a week pct=100.']}
-    if policy == "quarantine" and pct < 100:
-        return {"title": f"Increase pct for {domain} to 100",
-                "text": "Quarantine is only applied to part of the failing mail.",
-                "actions": [f'Set {base} to "v=DMARC1; p=quarantine; rua={rua}".']}
+                "text": "All legitimate senders pass DMARC. Start in test mode: with t=y receivers still apply "
+                        "p=none, but forwarders and mailing lists start treating your mail as protected. "
+                        "Remove t=y after about two weeks without new legitimate failures.",
+                "actions": [f'Set {base} to "v=DMARC1; p=quarantine; t=y; rua={rua}".',
+                            f'After about two weeks: "v=DMARC1; p=quarantine; rua={rua}".']}
+    if testing:
+        applied = "none" if policy == "quarantine" else "quarantine"
+        return {"title": f"Take {domain} out of test mode",
+                "text": f"With t=y receivers apply p={applied} instead of p={policy}. The reports show no "
+                        "legitimate failures, so the policy can take full effect.",
+                "actions": [f'Set {base} to "v=DMARC1; p={policy}; rua={rua}".']}
     return {"title": f"{domain} is ready for p=reject",
-            "text": "Reports show no legitimate mail failing DMARC under p=quarantine.",
+            "text": "Reports show no legitimate mail failing DMARC under p=quarantine, and legitimate mail is "
+                    "DKIM-signed. Note (RFC 9989, section 7.4): if people with an address in this domain post "
+                    "to mailing lists, p=reject can get their messages rejected or unsubscribed; keep "
+                    "p=quarantine in that case.",
             "actions": [f'Set {base} to "v=DMARC1; p=reject; rua={rua}".']}

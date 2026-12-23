@@ -214,10 +214,10 @@ cd frontend && npm install && npm run dev
   `redacted@<domein>`, en de body zit er optioneel in. Bedoeld om te delen met een
   provider of CERT.
 
-## Meldingen per mail
+## Meldingen
 
 De job `alerts` draait elk kwartier en verstuurt de mail via Graph vanuit de DMARC-mailbox
-(`Mail.Send`).
+(`Mail.Send`). Directe meldingen gaan ook naar de webhook, als die is ingesteld.
 
 | Wat | Wanneer |
 |---|---|
@@ -226,6 +226,9 @@ De job `alerts` draait elk kwartier en verstuurt de mail via Graph vanuit de DMA
 | Opgelost DNS-probleem | Dagelijkse samenvatting |
 | Nieuwe onbekende verzender. Voorwaarden: eerste keer gezien in de laatste 7 dagen, niet herkend en niet geclassificeerd, en minimaal *N* berichten (standaard 50) | Dagelijkse samenvatting |
 | Daling van het DMARC-pass-percentage: de laatste 7 dagen tegenover de 7 dagen ervoor, met ≥ *X* procentpunt (standaard 5). Bronnen die als misbruik zijn gemarkeerd tellen niet mee | Dagelijkse samenvatting, hooguit wekelijks |
+| **Signet zelf:** een job (bijvoorbeeld mail ophalen) faalt *N* keer achter elkaar (standaard 3) | **Direct** |
+| **Signet zelf:** een domein heeft *N* dagen geen aggregate report ontvangen (standaard 3; geparkeerde domeinen niet) | **Direct** |
+| Een job of domein werkt weer | Dagelijkse samenvatting |
 
 **Instellen:** onder Settings → Notifications in de UI stel je in:
 - de ontvangers;
@@ -234,6 +237,22 @@ De job `alerts` draait elk kwartier en verstuurt de mail via Graph vanuit de DMA
 - de drempels.
 
 Daar staat ook de knop **Send test mail** en de lijst met recent verstuurde meldingen.
+
+**Webhook (tweede kanaal):** als het versturen van mail zelf kapot is, hoor je dat niet per
+mail. Stel daarom onder Settings → Notifications een webhook in:
+- formaat **Microsoft Teams (Workflows)**, **Slack** of **Other (JSON)**;
+- de URL wordt versleuteld opgeslagen, omdat er een token in zit. Je ziet daarna alleen de
+  host; ook in logs en het auditlog staat de URL nooit;
+- alleen directe meldingen gaan naar de webhook. Mislukt het, dan wordt het een dag lang
+  elk kwartier opnieuw geprobeerd;
+- de server moet uitgaand HTTPS mogen naar de host van de webhook (proxy en NSG).
+
+Een Teams-webhook maak je in Teams: kanaal → **…** → **Workflows** → *Post to a channel
+when a webhook request is received*. Kopieer de URL die je krijgt.
+
+**Bewaking van buitenaf:** zie [docs/bewaking.md](docs/bewaking.md). Daar staat hoe de
+worker zijn hartslag bijhoudt, wat `/healthz?deep=1` controleert, en hoe je Azure Monitor
+laat alarmeren als Signet helemaal stilstaat.
 
 **Hoe het werkt:**
 - Elk probleem wordt één keer gemeld, tot het is opgelost (tabel `alert_state`).
@@ -269,8 +288,18 @@ Daar staat ook de knop **Send test mail** en de lijst met recent verstuurde meld
 **DNS-controle** (job `dnscheck`, elk uur) voor elk domein in `dmarc domain list`:
 - **DMARC:**
   - precies één geldig record; meerdere records is een fout, want dan wordt DMARC genegeerd;
-  - syntax en waarden van `p`, `sp`, `np`, `pct`, `adkim`, `aspf`, `fo`, `rua` en `ruf`;
-  - overerving van het organisatiedomein;
+  - syntax en waarden volgens RFC 9989: `p`, `sp`, `np`, `t`, `psd`, `adkim`, `aspf`, `fo`,
+    `rua` en `ruf`;
+  - de tags `pct`, `rf` en `ri` bestaan niet meer in RFC 9989. Je krijgt een waarschuwing met
+    advies; `pct=0` vervang je door `t=y`;
+  - `t=y` (testmodus): ontvangers passen één niveau lager toe (`quarantine` wordt `none`,
+    `reject` wordt `quarantine`);
+  - het record wordt gezocht met de **DNS Tree Walk** van RFC 9989 (maximaal 8 opvragingen,
+    met `psd=y`/`psd=n`), net als ontvangers dat doen. De DNS-pagina toont welke namen zijn
+    opgevraagd en welk organisatiedomein dat oplevert;
+  - wijkt dat organisatiedomein af van de Public Suffix List, dan volgt een waarschuwing.
+    Signet berekent alignment in rapporten nog met de PSL (offline en stabiel); bij zo'n
+    verschil kunnen onze alignment-cijfers afwijken van die van ontvangers;
   - de *external destination verification* als `rua`/`ruf` naar een ander domein wijzen.
 - **SPF:**
   - precies één record, en de syntax;
@@ -314,8 +343,8 @@ Daar staat ook de knop **Send test mail** en de lijst met recent verstuurde meld
   - *"There are 2 DMARC records … Remove all but one"*
   - onbekende bronnen met veel falende mail, die je zelf als legitiem, onbekend of misbruik
     markeert.
-- **"Klaar voor p=reject"-indicator** (`ready`, `almost` of `not_ready`). Dat is gebaseerd
-  op zes criteria:
+- **"Klaar voor de volgende stap"-indicator** (`ready`, `almost` of `not_ready`). Dat is
+  gebaseerd op zes criteria:
   - geldige DMARC;
   - `rua` aanwezig;
   - geldige SPF;
@@ -323,8 +352,16 @@ Daar staat ook de knop **Send test mail** en de lijst met recent verstuurde meld
   - ≥ 98% pass voor legitieme mail;
   - geen legitieme verzender met significante fouten.
 
+  Voor de stap naar `p=reject` gelden twee extra criteria (RFC 9989, §7.4):
+  - ≥ 98% van de legitieme mail is DKIM-ondertekend met je eigen domein, want `p=reject` mag
+    niet alleen op SPF leunen;
+  - `p=quarantine` is volgens de rapporten minstens 30 dagen toegepast
+    (`DMARC_REJECT_READY_QUARANTINE_DAYS`).
+
   De indicator geeft ook de volgende stap als concrete DNS-waarde:
-  `p=none` → `p=quarantine; pct=25` → `pct=100` → `p=reject`.
+  `p=none` → `p=quarantine; t=y` (testmodus, ongeveer twee weken) → `p=quarantine`
+  (minstens 30 dagen) → `p=reject`. Bij `p=reject` staat de waarschuwing uit RFC 9989:
+  posten mensen met een adres in dit domein op mailinglijsten, houd dan `p=quarantine`.
 - **Wat telt als legitiem:** bronnen die je als legitiem hebt gemarkeerd, plus
   ongemarkeerde bronnen die herkend zijn of die meestal slagen. Bronnen die je als misbruik
   markeert tellen niet mee, en doorgestuurde of mailinglijst-mail ook niet.
@@ -367,7 +404,7 @@ environment; nooit als leesbare tekst.
 - Uitpakken van `.xml`, `.xml.gz`, `.zip` (ook meerdere bestanden, en een `.gz` in een zip)
   en XML inline in de mailbody. De herkenning gaat op inhoud, niet op bestandsnaam of
   content-type.
-- Een RUA-parser volgens RFC 7489, tolerant voor DMARCbis (namespace, `np`, `testing`,
+- Een RUA-parser voor RFC 9990 en het oudere RFC 7489-formaat (namespace, `np`, `testing`,
   `generator`) en voor afwijkingen per rapporteur: verkeerde encoding-declaratie, spaties,
   hoofdletters, ISO-datums, IPv4-mapped IPv6, ontbrekende `header_from` en een extra
   wrapper-element.
@@ -420,7 +457,9 @@ Een `.eml` exporteer je uit Outlook door de mail naar een map te slepen, of via
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install --require-hashes --no-deps -r backend/requirements-dev.lock
+.venv/bin/pip install uv
+.venv/bin/uv export --project backend --frozen --extra dev --no-emit-project -o /tmp/requirements-dev.lock
+.venv/bin/pip install --require-hashes --no-deps -r /tmp/requirements-dev.lock
 .venv/bin/pip install --no-deps -e backend
 cd backend
 ../.venv/bin/ruff check .                    # lint
@@ -449,6 +488,7 @@ nooit de productiedatabase.
 | `dmarc fetch` | Eén keer direct mail ophalen, buiten de worker om |
 | `dmarc queue fetch\|enrich\|dnscheck\|geoip\|purge\|alerts` | De draaiende worker vragen om een job direct uit te voeren |
 | `dmarc worker` | De worker starten (doet de `worker`-container) |
+| `dmarc worker-health` | Healthcheck: exit 0 als de worker recent actief was (zie docs/bewaking.md) |
 | `dmarc dns-check [--domain x --selector s]` | DNS-controle van alle domeinen, of ad hoc van één domein |
 | `dmarc enrich [--reassign]` | PTR/ASN ophalen, bronnen toekennen, dagtotalen herberekenen |
 | `dmarc geoip-update` | DB-IP Lite direct downloaden |

@@ -32,6 +32,19 @@ SECURITY_HEADERS = {
 }
 
 
+def deep_health(db, settings) -> dict[str, str]:
+    from datetime import UTC, datetime, timedelta
+
+    from dmarc.alerts import CRITICAL_JOBS, failing_jobs
+    from dmarc.appsettings import notify_config
+    from dmarc.db.models import WorkerHeartbeat
+
+    hb = db.get(WorkerHeartbeat, 1)
+    stale = hb is None or datetime.now(UTC) - hb.seen_at > timedelta(minutes=settings.worker_stale_minutes)
+    failing = failing_jobs(db, notify_config(db, settings).job_failures, CRITICAL_JOBS)
+    return {"database": "ok", "worker": "stale" if stale else "ok", "jobs": "failing" if failing else "ok"}
+
+
 def create_app(settings: Settings | None = None, sessions: sessionmaker[Session] | None = None) -> FastAPI:
     s = settings or get_settings()
     if s.secret_key is None or len(s.secret_key.get_secret_value()) < 32:
@@ -61,13 +74,19 @@ def create_app(settings: Settings | None = None, sessions: sessionmaker[Session]
     )
 
     @app.get("/healthz", include_in_schema=False)
-    def healthz():
+    def healthz(deep: bool = False):
+        """Liveness of the API; with ?deep=1 also whether Signet does its work (for external monitoring).
+
+        Unauthenticated: it only says what is wrong, never details."""
         try:
             with app.state.sessions() as db:
                 db.execute(text("SELECT 1"))
+                checks = deep_health(db, app.state.settings) if deep else {}
         except Exception:
             return JSONResponse({"status": "db unavailable"}, status_code=503)
-        return {"status": "ok"}
+        if any(v != "ok" for v in checks.values()):
+            return JSONResponse({"status": "degraded", "checks": checks}, status_code=503)
+        return {"status": "ok", "checks": checks} if deep else {"status": "ok"}
 
     app.include_router(auth.router)
     app.include_router(data.router)

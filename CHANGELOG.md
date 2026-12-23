@@ -9,6 +9,52 @@ MINOR bij nieuwe functies, PATCH bij reparaties.
 elke versie onder **Actie nodig** wat de beheerder zelf moet doen (nieuwe `.env`-variabelen,
 stappen in Entra ID of Exchange), of "Geen".
 
+## [1.2.1] - 2026-12-23
+
+### Actie nodig
+- Geen. Wie zelf Python-pakketten bijwerkt: dat gaat nu met `uv lock` (docs/releases.md).
+
+### Gewijzigd
+- Python-afhankelijkheden staan vast in `backend/uv.lock` in plaats van
+  `backend/requirements*.lock`. Daardoor kan Dependabot de lockfile zelf bijwerken; het image
+  installeert nog steeds alleen vaste versies met hashes. CI controleert dat `uv.lock` bij
+  `pyproject.toml` past.
+- Dependabot bundelt minor- en patch-updates in één PR per ecosysteem en negeert hoofdversies
+  (onder andere PostgreSQL en Python), omdat die handwerk vragen.
+
+## [1.2.0] - 2026-12-23
+
+### Actie nodig
+- **Advies volgens RFC 9989.** `pct` bestaat niet meer. Staat er `pct=` in je DMARC-record, dan
+  krijg je een waarschuwing. Gebruik `t=y` voor een testperiode en haal `pct` weg.
+- Optioneel: stel onder Settings → Notifications een **webhook** in (Teams, Slack of JSON). De
+  server moet dan uitgaand HTTPS mogen naar die host (proxy en NSG).
+- Optioneel, aanbevolen: stel een alarm in Azure Monitor in dat afgaat als Signet stilstaat
+  (docs/bewaking.md). Laat de bestaande health probe van de Application Gateway op `/healthz`.
+- De databasemigratie (0008) draait automatisch bij de update.
+
+### Toegevoegd
+- DNS-check volgens RFC 9989: de DNS Tree Walk (maximaal 8 opvragingen, `psd=y/n`), de tags
+  `t` en `psd`, waarschuwingen voor de vervallen tags `pct`, `rf` en `ri`, voor `np` zwakker
+  dan `p` en voor `psd=y` op een eigen domein. De DNS-pagina toont de Tree Walk.
+- Een waarschuwing als het organisatiedomein volgens de Tree Walk afwijkt van de Public Suffix
+  List (Signet berekent alignment in rapporten nog met de PSL).
+- Meldingen als Signet zelf vastloopt: een job die *N* keer achter elkaar faalt, en een domein
+  zonder rapporten. Beide direct, en ook naar de webhook.
+- Webhook als tweede kanaal: Microsoft Teams (Workflows), Slack of JSON, met een testknop. De
+  URL wordt versleuteld opgeslagen en nooit getoond of gelogd.
+- Hartslag van de worker: een healthcheck op de container, "Worker last seen" op Mail
+  processing, en `/healthz?deep=1` voor bewaking van buitenaf.
+- Het voorbeeldrapport uit RFC 9990 als testfixture; de disposition `pass` uit RFC 9990.
+
+### Gewijzigd
+- Stappenplan naar handhaving: `p=none` → `p=quarantine; t=y` → `p=quarantine` (minstens
+  30 dagen) → `p=reject`. Het advies `pct=25` is weg.
+- Voor `p=reject` gelden twee extra criteria: ≥ 98% van de legitieme mail is DKIM-ondertekend
+  met je eigen domein, en `p=quarantine` is minstens 30 dagen toegepast. Het advies noemt het
+  risico voor mailinglijsten (RFC 9989, §7.4).
+- De gereedheids-API geeft `testing` en `dkim_rate` in plaats van `pct`.
+
 ## [1.1.0] - 2026-12-23
 
 ### Actie nodig
