@@ -457,7 +457,9 @@ Een `.eml` exporteer je uit Outlook door de mail naar een map te slepen, of via
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install --require-hashes --no-deps -r backend/requirements-dev.lock
+.venv/bin/pip install uv
+.venv/bin/uv export --project backend --frozen --extra dev --no-emit-project -o /tmp/requirements-dev.lock
+.venv/bin/pip install --require-hashes --no-deps -r /tmp/requirements-dev.lock
 .venv/bin/pip install --no-deps -e backend
 cd backend
 ../.venv/bin/ruff check .                    # lint

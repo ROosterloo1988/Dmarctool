@@ -1,20 +1,51 @@
-# Weekly update proposals. Each one runs through CI before it can be merged.
+# Weekly update proposals; each one runs through CI before it can be merged.
+#
+# Minor and patch updates are grouped into one pull request per ecosystem. Major versions are
+# ignored on purpose: they need manual work (a PostgreSQL major version needs a dump and restore;
+# the Python image must match uv.lock) and are done deliberately, in their own change.
 version: 2
 updates:
-  - package-ecosystem: pip
+  - package-ecosystem: uv            # backend/uv.lock (and pyproject.toml)
     directory: /backend
     schedule: { interval: weekly }
-    open-pull-requests-limit: 5
+    groups:
+      python-packages:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
   - package-ecosystem: npm
     directory: /frontend
     schedule: { interval: weekly }
-    open-pull-requests-limit: 5
+    groups:
+      npm-packages:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
-  - package-ecosystem: docker
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker        # backend/Dockerfile: python, node, uv
     directory: /backend
     schedule: { interval: weekly }
-  - package-ecosystem: docker-compose
+    ignore:
+      # 3.12 -> 3.13 is a "minor" tag change, but uv.lock and the tests are made for 3.12.
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: node
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: docker-compose  # docker-compose.yml: postgres
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # A new PostgreSQL major version cannot read the existing data directory.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]

@@ -68,28 +68,34 @@ uit de broncode van de tag.
 
 ## Afhankelijkheden bijwerken
 
-Python-pakketten staan vast in `backend/requirements.lock` (productie) en
-`backend/requirements-dev.lock` (tests en tools), met hashes. Het image installeert alleen
-wat daarin staat. Dependabot stelt wekelijks updates voor, en die gaan eerst door CI.
+Python-pakketten staan vast in `backend/uv.lock`, met versies en hashes, voor elk platform.
+Het image maakt daaruit met `uv export` een requirements-bestand en installeert alleen wat
+daarin staat (`pip install --require-hashes`). CI controleert met `uv lock --check` dat
+`uv.lock` bij `pyproject.toml` past.
 
-Na een wijziging in `backend/pyproject.toml` maak je de lockfiles opnieuw (vanuit `backend/`,
-met [uv](https://docs.astral.sh/uv/)):
+**Dependabot** stelt wekelijks updates voor, en die gaan eerst door CI:
+- minor- en patch-updates komen per ecosysteem samen in één PR (Python, npm, GitHub Actions);
+- hoofdversies worden genegeerd, want die vragen handwerk. Het gaat om npm- en Python-pakketten,
+  het `node`-image, het `python`-image (ook minor, want `uv.lock` en de tests horen bij 3.12)
+  en het `postgres`-image (een nieuwe hoofdversie kan de bestaande data niet lezen; daarvoor is
+  een dump en restore nodig). Zo'n upgrade doe je bewust, in een eigen wijziging.
+
+Zelf bijwerken, vanuit `backend/` met [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv pip compile --python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes pyproject.toml -o requirements.lock
+uv lock --upgrade-package fastapi
 ```
 
 ```bash
-uv pip compile --python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes --extra dev pyproject.toml -o requirements-dev.lock
+uv lock --upgrade
 ```
 
-De lockfiles gelden voor Linux op x86_64, zoals een standaard Azure-VM. Voor een ARM-VM
-maak je ze opnieuw met `--python-platform aarch64-manylinux_2_28`.
+Na een wijziging in `backend/pyproject.toml` volstaat `uv lock`.
 
 ## CI
 
 Bij elke pull request en op `main` draait de workflow **CI**:
-- `ruff`, de tests met PostgreSQL en `pip-audit`;
+- `uv lock --check`, `ruff`, de tests met PostgreSQL en `pip-audit`;
 - de frontend-build met typecheck, de contrastcontrole en `npm audit`;
 - een build van het productie-image, de controle dat er geen testtools in zitten, en een
   Trivy-scan op HIGH en CRITICAL waarvoor een oplossing bestaat.
