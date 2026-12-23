@@ -5,7 +5,7 @@ description = "DMARC aggregate (RUA) and forensic (RUF) report processing"
 requires-python = ">=3.12"
 dependencies = [
     "sqlalchemy>=2.0",
-    "psycopg[binary]>=3.1",
+    "psycopg[binary]>=3.3.10",
     "alembic>=1.13",
     "defusedxml>=0.7",
     "publicsuffixlist>=1.0",
