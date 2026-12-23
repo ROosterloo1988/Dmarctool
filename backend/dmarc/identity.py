@@ -139,3 +139,25 @@ def token_facts(access_token: str) -> TokenFacts:
         return TokenFacts(None, None, None, None, None, ())
     return TokenFacts(data.get("appid") or data.get("azp"), data.get("oid"), data.get("tid"), data.get("aud"),
                       data.get("exp"), tuple(data.get("roles") or ()))
+
+
+# --------------------------------------------------------------------------------------
+# Shared providers (one cache per identity and resource for the whole process)
+# --------------------------------------------------------------------------------------
+
+_providers: dict[tuple[str, str], ManagedIdentityToken] = {}
+_providers_lock = threading.Lock()
+
+
+def identity_token(client_id: str, resource: str, http_client=None) -> ManagedIdentityToken:
+    key = (client_id, resource)
+    with _providers_lock:
+        provider = _providers.get(key)
+        if provider is None:
+            provider = _providers[key] = ManagedIdentityToken(client_id, resource, http_client)
+        return provider
+
+
+def federated_assertion(client_id: str, http_client=None) -> str:
+    """A managed identity token for api://AzureADTokenExchange, used as client_assertion."""
+    return identity_token(client_id, TOKEN_EXCHANGE_AUDIENCE, http_client).token()

@@ -149,3 +149,19 @@ def test_metadata_unreachable_is_unavailable(settings):
     c = EntraTokenClient(settings, http=httpx.Client(transport=httpx.MockTransport(down)), clock=time.time)
     with pytest.raises(EntraUnavailable):
         c.refresh("rt")
+
+
+def test_refresh_with_federated_credential_sends_assertion(client, fake, settings, monkeypatch):
+    from urllib.parse import parse_qsl
+
+    from dmarc.api import entra
+
+    settings.oidc_auth_mode = "federated_identity"
+    settings.oidc_managed_identity_client_id = "12121212-3434-5656-7878-909090909090"
+    settings.oidc_client_secret = None
+    monkeypatch.setattr(entra, "client_assertion", lambda s: "mi-assertion")
+    client.refresh("rt")
+    [post] = [x for x in fake.requests if x.method == "POST"]
+    body = dict(parse_qsl(post.content.decode()))
+    assert body["client_assertion"] == "mi-assertion" and "client_secret" not in body
+    assert body["client_assertion_type"] == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"

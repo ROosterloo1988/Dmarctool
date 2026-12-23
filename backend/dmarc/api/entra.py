@@ -61,6 +61,38 @@ class RefreshResult:
     refresh_token: str | None  # Entra usually returns a new one (rotation)
 
 
+OIDC_AUTH_MODES = ("client_secret", "federated_identity")
+
+
+def oidc_auth_mode(settings: Settings) -> str:
+    return (settings.oidc_auth_mode or "client_secret").strip().lower()
+
+
+def client_assertion(settings: Settings) -> str:
+    """Managed identity token presented as client assertion (federated identity credential)."""
+    from dmarc.identity import IdentityError, federated_assertion
+
+    try:
+        return federated_assertion(settings.oidc_managed_identity_client_id)
+    except IdentityError as exc:
+        if exc.code == "imds_unreachable":
+            raise EntraUnavailable(str(exc), "imds_unreachable") from None
+        raise EntraReauthRequired(str(exc), exc.code) from None
+
+
+def client_auth_params(settings: Settings) -> dict[str, str]:
+    """Client authentication for the portal app at the token endpoint: the single place where
+    secret or federated credential is chosen (used for the code exchange and for refreshes)."""
+    from dmarc.identity import ASSERTION_TYPE
+
+    if oidc_auth_mode(settings) == "federated_identity":
+        return {"client_id": settings.oidc_client_id, "client_assertion": client_assertion(settings),
+                "client_assertion_type": ASSERTION_TYPE}
+    if not settings.oidc_client_secret:
+        raise EntraReauthRequired("no client credential configured for the portal app", "config")
+    return {"client_id": settings.oidc_client_id, "client_secret": settings.oidc_client_secret.get_secret_value()}
+
+
 def oidc_tenant(settings: Settings) -> str | None:
     """Tenant for sign-in. Deliberately environment-only: a portal admin must not be able to
     point SSO at another tenant."""
@@ -81,9 +113,7 @@ class EntraTokenClient:
     # -- client authentication (single place; phase 2 adds a federated credential) ---------
 
     def client_auth(self) -> dict[str, str]:
-        if not self.settings.oidc_client_secret:
-            raise EntraReauthRequired("no client credential configured for the portal app", "config")
-        return {"client_id": self.client_id, "client_secret": self.settings.oidc_client_secret.get_secret_value()}
+        return client_auth_params(self.settings)
 
     # -- metadata / keys --------------------------------------------------------------------
 
