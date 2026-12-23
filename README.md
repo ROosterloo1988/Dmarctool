@@ -174,13 +174,22 @@ cd frontend && npm install && npm run dev
   rapport zodra SPF *of* DKIM faalt. De DNS-check geeft een tip als `fo=1` ontbreekt.
 - Google, Microsoft en Yahoo sturen geen RUF.
 
-**Body-opslag staat aan** (`DMARC_RUF_STORE_BODY=true`, standaard):
-- de inhoud van de gerapporteerde mail wordt bewaard;
-- alleen admins zien hem;
-- elke keer dat iemand een rapport bekijkt of exporteert komt in het auditlog;
-- na `DMARC_RUF_RETENTION_DAYS` (30) dagen wordt hij automatisch verwijderd.
+**Privacy:** een RUF-rapport bevat persoonsgegevens (adressen, onderwerp, soms de hele mail).
+- Alleen admins zien RUF. Elke keer dat iemand een rapport bekijkt of exporteert, komt in het
+  auditlog.
+- Na `DMARC_RUF_RETENTION_DAYS` (30) dagen wordt een rapport automatisch verwijderd.
+- **De body van de gerapporteerde mail wordt standaard niet bewaard**, alleen de headers.
+  Die zijn genoeg voor de analyse hieronder; alleen de linkanalyse heeft de body nodig.
+- Wil je de body wel bewaren, zet dan `DMARC_RUF_STORE_BODY=true`. Dat geldt alleen voor
+  nieuwe rapporten. Bovenaan de pagina Failure reports zie je dan hoeveel rapporten een body
+  hebben.
+- **Bodies verwijderen:** met de knop **Remove stored bodies** op de pagina Failure reports,
+  of met `docker compose run --rm cli ruf-purge-bodies`. Headers en analyse blijven bewaard;
+  de actie komt in het auditlog. Dit kan niet ongedaan worden gemaakt.
 
-Zet de opslag uit met `DMARC_RUF_STORE_BODY=false`. Dat geldt alleen voor nieuwe rapporten.
+> **Bijwerken vanaf 1.0.x:** tot en met 1.0.x stond body-opslag standaard aan. Staat
+> `DMARC_RUF_STORE_BODY` niet in je `.env`, dan worden nieuwe bodies vanaf 1.1.0 niet meer
+> bewaard. Bestaande bodies blijven staan tot hun bewaartermijn om is, of tot je ze verwijdert.
 
 **Wat het portaal per rapport toont:**
 - **Oordeel van de ontvanger:** de uitgelezen `Authentication-Results` (DMARC/SPF/DKIM met
@@ -205,7 +214,7 @@ Zet de opslag uit met `DMARC_RUF_STORE_BODY=false`. Dat geldt alleen voor nieuwe
   `redacted@<domein>`, en de body zit er optioneel in. Bedoeld om te delen met een
   provider of CERT.
 
-## Meldingen per mail (fase 5)
+## Meldingen per mail
 
 De job `alerts` draait elk kwartier en verstuurt de mail via Graph vanuit de DMARC-mailbox
 (`Mail.Send`).
@@ -232,7 +241,7 @@ Daar staat ook de knop **Send test mail** en de lijst met recent verstuurde meld
 - Staan meldingen uit, dan wordt er wel gedetecteerd. Er gaat dus niets verloren als je ze
   later aanzet.
 
-## Ophalen van mail (fase 2)
+## Ophalen van mail
 
 - **Worker:** de `worker`-container leest elke `mailbox.poll_minutes` minuten (standaard
   15) de map `mailbox.source_folder` (standaard `Inbox`). Hij verwerkt de oudste mail eerst,
@@ -255,7 +264,7 @@ Daar staat ook de knop **Send test mail** en de lijst met recent verstuurde meld
 - **Retentie:** dagelijks na `DMARC_PURGE_HOUR_UTC` (standaard 03:00 UTC) draait de purge
   volgens de bewaartermijnen.
 
-## DNS-controle, verrijking en aanbevelingen (fase 3)
+## DNS-controle, verrijking en aanbevelingen
 
 **DNS-controle** (job `dnscheck`, elk uur) voor elk domein in `dmarc domain list`:
 - **DMARC:**
@@ -293,7 +302,7 @@ Daar staat ook de knop **Send test mail** en de lijst met recent verstuurde meld
 - **Dagtotalen per domein en bron** (`daily_stat`) voor de trendgrafieken. Die blijven ook
   na de purge van de details (2 jaar) bewaard.
 
-**Analyse** (`dmarc analyze example.com`, straks het dashboard):
+**Analyse** (het dashboard en de pagina Recommendations; ook via `dmarc analyze example.com`):
 - **Overzicht per bron:** volume, % DMARC-pass, SPF- en DKIM-pass, alignment, gebruikte
   bounce- en DKIM-domeinen en selectors.
 - **Aanbevelingen in gewone taal.** Voorbeelden:
@@ -320,7 +329,7 @@ Daar staat ook de knop **Send test mail** en de lijst met recent verstuurde meld
   ongemarkeerde bronnen die herkend zijn of die meestal slagen. Bronnen die je als misbruik
   markeert tellen niet mee, en doorgestuurde of mailinglijst-mail ook niet.
 
-Classificeren gaat straks in de UI; nu via de CLI:
+Een bron markeer je op de pagina Sending sources, of met de CLI:
 
 ```bash
 docker compose run --rm cli classify example.com sender:flowmailer legit --note "Facturen"
@@ -331,8 +340,8 @@ of `DMARC_DNS_NAMESERVERS`) en HTTPS naar `download.db-ip.com`.
 
 ## Instellingen die je tijdens bedrijf kunt wijzigen
 
-Het mailboxadres, de mappen, het interval, de batchgrootte en aan/uit staan in de database.
-In fase 4 kun je ze wijzigen in de UI; tot dan via de CLI:
+Het mailboxadres, de mappen, het interval, de batchgrootte, aan/uit, de meldingen en de
+updatecontrole staan in de database. Je wijzigt ze onder **Settings** in de UI, of met de CLI:
 
 ```bash
 docker compose run --rm cli settings
@@ -346,13 +355,14 @@ docker compose run --rm cli settings set mailbox.poll_minutes 30
 docker compose run --rm cli settings reset mailbox.poll_minutes
 ```
 
-Een waarde in de database gaat vóór de `DMARC_MAILBOX_*`-variabele uit `.env`. Secrets
-(client secret, certificaat) staan bewust alleen in de environment, nooit in de database.
+Een waarde in de database gaat vóór de `DMARC_*`-variabele uit `.env`. Secrets zoals het
+Graph client secret staan versleuteld in de database (met `DMARC_SECRET_KEY`), of in de
+environment; nooit als leesbare tekst.
 
 > **Let op:** wijzig je het mailboxadres, pas dan eerst de Exchange-scope aan
 > (zie [docs/app-registratie.md §1.4](docs/app-registratie.md)).
 
-## Wat werkt nu
+## Verwerking van rapporten
 
 - Uitpakken van `.xml`, `.xml.gz`, `.zip` (ook meerdere bestanden, en een `.gz` in een zip)
   en XML inline in de mailbody. De herkenning gaat op inhoud, niet op bestandsnaam of
@@ -366,7 +376,7 @@ Een waarde in de database gaat vóór de `DMARC_MAILBOX_*`-variabele uit `.env`.
 - Een RUF-parser voor ARF (RFC 5965/6591), met `message/rfc822`, `text/rfc822-headers` en
   base64-gecodeerde onderdelen.
 - **Privacy:** van RUF slaan we standaard alleen de headers op, geen body. De standaard
-  bewaartermijn is 30 dagen.
+  bewaartermijn is 30 dagen (zie [Failure reports](#failure-reports-ruf-analyse)).
 - **Idempotent:** de sleutel is `org_name + report_id + domain`. Een RUF-rapport wordt
   herkend aan een fingerprint.
 - **Robuust:** elk rapport wordt in een eigen savepoint opgeslagen. Elke mail krijgt een
@@ -390,6 +400,11 @@ docker compose run --rm cli migrate
 docker compose run --rm --entrypoint pytest cli -q   # incl. tests tegen een nagebootste Graph
 ```
 
+De `cli`-container gebruikt een apart testimage (`dmarc-app:test`) met pytest en de tests;
+het productie-image bevat die niet. Tests die de volledige repository nodig hebben
+(`scripts/`, `docker/`, `CHANGELOG.md`) worden in de container overgeslagen. Ze draaien wel
+in CI en lokaal zonder Docker.
+
 Eigen rapporten importeren: zet `.eml`-, `.xml`-, `.gz`- of `.zip`-bestanden in `./import`
 en voer uit:
 
@@ -404,8 +419,11 @@ Een `.eml` exporteer je uit Outlook door de mail naar een map te slepen, of via
 ### Zonder Docker (Python 3.12+)
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -e 'backend[dev]'
+python -m venv .venv
+.venv/bin/pip install --require-hashes --no-deps -r backend/requirements-dev.lock
+.venv/bin/pip install --no-deps -e backend
 cd backend
+../.venv/bin/ruff check .                    # lint
 ../.venv/bin/pytest -q                       # parsertests; databasetests worden overgeslagen
 # Draai PostgreSQL met de host-poort open (alleen voor ontwikkeling, niet op de productie-VM):
 #   docker compose -f docker-compose.yml -f docker-compose.dbport.yml up -d db
@@ -424,6 +442,7 @@ nooit de productiedatabase.
 | `dmarc migrate` | Databasemigraties uitvoeren (Alembic) |
 | `dmarc domain add example.com [--parked]` | Domein toevoegen dat bewaakt wordt |
 | `dmarc purge` | RUF en oude RUA verwijderen volgens de bewaartermijn |
+| `dmarc ruf-purge-bodies [--yes]` | De bewaarde body van alle RUF-rapporten verwijderen; headers blijven |
 | `dmarc settings [set\|reset] [key] [value]` | Instellingen tonen of wijzigen (mailbox, mappen, interval) |
 | `dmarc graph-check [--other-mailbox x]` | Mailboxkoppeling en mailboxrechten stap voor stap controleren (elke authenticatiemethode) |
 | `dmarc identity-check [--other-mailbox x]` | Beide managed identities testen: IMDS, mailbox, beperking, portal-identity en federated credential; toont nooit tokens |
