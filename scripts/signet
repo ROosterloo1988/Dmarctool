@@ -505,6 +505,8 @@ class Signet:
                              "previous": {"tag": current, "ref": prev_ref, "image": prev_image, "backup": backup},
                              "last_update": {**record, "result": "updated"}})
             self.prune_images(keep={version, (current or "v")[1:]})
+            # The cli test image holds the previous code: remove it, `docker compose run cli` rebuilds it.
+            self.docker("image", "rm", f"{IMAGE}:test", timeout=120)
             # backup.sh is mounted as a single file: recreate the container so it uses the new one.
             if not self.compose("up", "-d", "--no-build", "--force-recreate", "backup", timeout=600).ok:
                 self.ui.say("Warning: the backup container could not be restarted; run `docker compose up -d backup`.")

@@ -101,8 +101,15 @@ services:
         condition: service_healthy
 
   # One-off commands: docker compose run --rm cli <command>
+  # Uses the test image (runtime + pytest and the tests), so the tests also run here:
+  #   docker compose run --rm --entrypoint pytest cli -q
   cli:
     <<: *app
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: test
+    image: dmarc-app:test
     restart: "no"
     profiles: ["tools"]
     environment:

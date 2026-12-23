@@ -8,6 +8,9 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "docker" / "backup" / "backup.sh"
+if not SCRIPT.exists():
+    pytest.skip("needs the repository checkout (docker/backup/backup.sh): runs in CI, not in the image",
+                allow_module_level=True)
 
 FAKE_PG_DUMP = """#!/bin/sh
 [ "$FAKE_DUMP" = fail ] && { echo "pg_dump: connection refused" >&2; exit 1; }

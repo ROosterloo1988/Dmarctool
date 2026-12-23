@@ -10,6 +10,9 @@ import pytest
 from dmarc.version import __version__
 
 ROOT = Path(__file__).resolve().parents[2]
+if not (ROOT / "scripts" / "release_check.py").exists():
+    pytest.skip("needs the repository checkout (scripts/, CHANGELOG.md): runs in CI, not in the image",
+                allow_module_level=True)
 spec = importlib.util.spec_from_file_location("release_check", ROOT / "scripts" / "release_check.py")
 release_check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release_check)
