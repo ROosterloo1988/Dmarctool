@@ -20,7 +20,7 @@ from dmarc.config import Settings
 from dmarc.db.models import User
 
 from .deps import CurrentUser, audit, csrf_protect, current_user, get_db, get_settings_dep
-from .entra import GUID_RE, SCOPES, oidc_tenant
+from .entra import GUID_RE, OIDC_AUTH_MODES, SCOPES, client_auth_params, oidc_auth_mode, oidc_tenant
 from .sessions import (
     NO_ROLE,
     create_session,
@@ -48,11 +48,21 @@ def hash_password(password: str) -> str:
 # --------------------------------------------------------------------------------------
 
 def oidc_enabled(settings: Settings) -> bool:
-    return bool(settings.oidc_client_id and settings.oidc_client_secret and oidc_tenant(settings))
+    if not (settings.oidc_client_id and oidc_tenant(settings)):
+        return False
+    if oidc_auth_mode(settings) == "federated_identity":
+        return bool(settings.oidc_managed_identity_client_id)
+    return bool(settings.oidc_client_secret)
 
 
 def validate_oidc_settings(settings: Settings) -> None:
     """Fail fast on a configuration that would silently block every sign-in."""
+    mode = oidc_auth_mode(settings)
+    if mode not in OIDC_AUTH_MODES:
+        raise RuntimeError(f"DMARC_OIDC_AUTH_MODE must be one of: {', '.join(OIDC_AUTH_MODES)}")
+    if mode == "federated_identity" and settings.oidc_client_id and not settings.oidc_managed_identity_client_id:
+        raise RuntimeError("DMARC_OIDC_AUTH_MODE=federated_identity needs DMARC_OIDC_MANAGED_IDENTITY_CLIENT_ID "
+                           "(the client ID of the portal's user-assigned managed identity)")
     if not oidc_enabled(settings):
         return
     tenant = oidc_tenant(settings)
@@ -71,16 +81,40 @@ def setup_oauth(settings: Settings):
         return None
     from authlib.integrations.starlette_client import OAuth
 
+    # offline_access: a refresh token, used to re-confirm the app role without a redirect
+    client_kwargs = {"scope": SCOPES, "code_challenge_method": "S256"}
+    extra = {}
+    if oidc_auth_mode(settings) == "federated_identity":
+        # No secret: the code exchange carries a managed identity token as client assertion.
+        client_kwargs["token_endpoint_auth_method"] = "federated_identity"
+        extra["client_auth_methods"] = [("federated_identity", _federated_client_auth(settings))]
+        secret = None
+    else:
+        secret = settings.oidc_client_secret.get_secret_value()
     oauth = OAuth()
     oauth.register(
         name="entra",
         server_metadata_url=f"{settings.graph_authority_host.rstrip('/')}/{oidc_tenant(settings)}/v2.0/.well-known/openid-configuration",
         client_id=settings.oidc_client_id,
-        client_secret=settings.oidc_client_secret.get_secret_value(),
-        # offline_access: a refresh token, used to re-confirm the app role without a redirect
-        client_kwargs={"scope": SCOPES, "code_challenge_method": "S256"},
+        client_secret=secret,
+        client_kwargs=client_kwargs,
+        **extra,
     )
     return oauth
+
+
+def _federated_client_auth(settings: Settings):
+    """Authlib client-authentication hook: adds client_assertion instead of client_secret."""
+    from authlib.common.urls import add_params_to_qs
+
+    def encode(client, method, uri, headers, body):
+        params = client_auth_params(settings)  # raises EntraUnavailable/EntraReauthRequired on IMDS problems
+        body = add_params_to_qs(body or "", list(params.items()))
+        if "Content-Length" in headers:
+            headers["Content-Length"] = str(len(body))
+        return uri, headers, body
+
+    return encode
 
 
 class LoginDenied(Exception):

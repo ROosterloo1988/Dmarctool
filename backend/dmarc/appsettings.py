@@ -56,6 +56,18 @@ def _tenant(v: Any) -> str | None:
     return v
 
 
+GRAPH_AUTH_MODES = ("managed_identity", "certificate", "client_secret")
+
+
+def _graph_auth_mode(v: Any) -> str | None:
+    if v is None or str(v).strip() == "":
+        return None
+    v = str(v).strip().lower()
+    if v not in GRAPH_AUTH_MODES:
+        raise SettingError(f"must be one of: {', '.join(GRAPH_AUTH_MODES)} (or empty for the previous behaviour)")
+    return v
+
+
 def _folder(v: Any) -> str:
     v = str(v or "").strip().strip("/")
     if not v or len(v) > 255 or any(not seg.strip() for seg in v.split("/")):
@@ -135,6 +147,10 @@ DEFINITIONS: dict[str, SettingDef] = {
         SettingDef("mailbox.enabled", "mailbox_enabled", _bool, "Fetch mail automatically"),
         SettingDef("graph.tenant_id", "graph_tenant_id", _tenant, "Directory (tenant) ID of the app registration"),
         SettingDef("graph.client_id", "graph_client_id", _guid, "Application (client) ID of the app registration"),
+        SettingDef("graph.auth_mode", "graph_auth_mode", _graph_auth_mode,
+                   "Authentication method: managed_identity, certificate or client_secret"),
+        SettingDef("graph.managed_identity_client_id", "graph_managed_identity_client_id", _guid,
+                   "Client ID of the user-assigned managed identity for the mailbox"),
         SettingDef("notify.enabled", "notify_enabled", _bool, "Send e-mail notifications"),
         SettingDef("notify.recipients", "notify_recipients", _email_list, "Recipients of notifications"),
         SettingDef("notify.digest_hour_utc", "notify_digest_hour_utc", _int_range(0, 23),

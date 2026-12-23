@@ -391,6 +391,19 @@ def cmd_graph_secret(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_identity_check(args: argparse.Namespace) -> int:
+    """Test the managed identities (mailbox and portal sign-in) without printing tokens."""
+    from dmarc.db.session import session_scope
+    from dmarc.identity_check import run_identity_check
+
+    with session_scope() as session:
+        steps = run_identity_check(session, get_settings(), other_mailbox=args.other_mailbox)
+    for st in steps:
+        mark = "[ -- ]" if st.ok is None else "[ OK ]" if st.ok else "[FAIL]"
+        print(f"{mark} {st.name}: {st.detail}")
+    return 1 if any(st.ok is False for st in steps) else 0
+
+
 def _iter_files(paths: list[str]):
     for p in map(Path, paths):
         if p.is_dir():
@@ -484,6 +497,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("graph-secret", help="store/remove the Graph client secret (value is read from stdin)")
     p.add_argument("action", choices=["status", "set", "delete"])
     p.set_defaults(func=cmd_graph_secret)
+
+    p = sub.add_parser("identity-check", help="test the managed identities (mailbox and portal sign-in)")
+    p.add_argument("--other-mailbox", help="a mailbox the identity must NOT be able to read")
+    p.set_defaults(func=cmd_identity_check)
 
     p = sub.add_parser("api", help="run the web UI / API server")
     p.add_argument("--host", default="0.0.0.0")

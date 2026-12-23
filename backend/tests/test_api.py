@@ -495,3 +495,30 @@ def test_graph_connection_admin(app, admin, viewer, session, monkeypatch, fake_g
 
     assert admin.delete("/api/graph/secret").json()["client_secret"]["stored"] is False
     assert admin.put("/api/graph/secret", json={"value": ""}).status_code == 422
+
+
+def test_graph_connection_managed_identity(app, admin, monkeypatch, fake_graph):
+    import httpx
+
+    from dmarc import identity
+    from tests.test_identity import MI, FakeImds
+
+    identity._providers.clear()
+    assert admin.put("/api/settings/graph.auth_mode", json={"value": "managed_identity"}).status_code == 200
+    st = admin.get("/api/graph").json()
+    assert st["ready"] is False and st["effective_mode"] == "managed_identity"
+    admin.put("/api/settings/graph.managed_identity_client_id", json={"value": MI})
+    st = admin.get("/api/graph").json()
+    assert st["ready"] and st["credential_source"] == "managed-identity"
+    assert st["managed_identity_client_id"]["value"] == MI
+
+    monkeypatch.setattr(identity, "_default_http", lambda: FakeImds())
+    app.state.graph_http = httpx.Client(transport=fake_graph.transport())
+    admin.put("/api/settings/mailbox.address", json={"value": "dmarc@example.com"})
+    test = admin.post("/api/graph/test").json()
+    assert test["ok"] and "Managed identity" in test["steps"][0]["detail"] and "mi-object-id" in test["steps"][0]["detail"]
+
+    identity._providers.clear()
+    monkeypatch.setattr(identity, "_default_http", lambda: FakeImds("not_attached"))
+    test = admin.post("/api/graph/test").json()
+    assert test["ok"] is False and "not attached to this VM" in test["steps"][0]["detail"]

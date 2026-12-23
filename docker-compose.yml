@@ -2,6 +2,14 @@
 # and daily backups.
 name: dmarc
 
+# Networks: "internal" has no route to the outside world (and so none to the Azure Instance
+# Metadata Service, 169.254.169.254, where managed identity tokens come from). db and backup are
+# only on that network. api, worker and cli also join "default" to reach Microsoft 365, DNS and
+# IMDS. See docs/managed-identity.md ("Risico's").
+x-proxy-env: &proxy-env
+  NO_PROXY: 169.254.169.254,localhost,127.0.0.1,db
+  no_proxy: 169.254.169.254,localhost,127.0.0.1,db
+
 x-app: &app
   build:
     context: .
@@ -9,7 +17,9 @@ x-app: &app
   image: dmarc-app:latest
   restart: unless-stopped
   env_file: .env
+  networks: [default, internal]
   environment:
+    <<: *proxy-env
     DMARC_DATABASE_URL: postgresql+psycopg://dmarc:${POSTGRES_PASSWORD}@db:5432/dmarc
   depends_on:
     db:
@@ -34,19 +44,20 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
-    # Only on localhost (for running tests from the host). Remove in production if unused.
-    ports:
-      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
+    networks: [internal]
+    # No host port by default. For tools on the host: docker-compose.dbport.yml (see README).
 
   migrate:
     <<: *app
     restart: "no"
     command: ["migrate"]
+    networks: [internal]  # only needs the database
 
   api:
     <<: *app
     command: ["api", "--port", "8080"]
     environment:
+      <<: *proxy-env
       DMARC_DATABASE_URL: postgresql+psycopg://dmarc:${POSTGRES_PASSWORD}@db:5432/dmarc
       # Only trust X-Forwarded-* from the Application Gateway subnet (set in .env).
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
@@ -80,6 +91,7 @@ services:
     volumes:
       - ./docker/backup/backup.sh:/backup.sh:ro
       - ${BACKUP_DIR:-./backups}:/backups
+    networks: [internal]
     depends_on:
       db:
         condition: service_healthy
@@ -90,12 +102,18 @@ services:
     restart: "no"
     profiles: ["tools"]
     environment:
+      <<: *proxy-env
       DMARC_DATABASE_URL: postgresql+psycopg://dmarc:${POSTGRES_PASSWORD}@db:5432/dmarc
       DMARC_TEST_DATABASE_URL: postgresql+psycopg://dmarc:${POSTGRES_PASSWORD}@db:5432/dmarc_test
     volumes:
       - ./import:/import:ro
       - ./secrets:/run/secrets/dmarc:ro
       - geoip:/data/geoip
+
+networks:
+  default:
+  internal:
+    internal: true
 
 volumes:
   pgdata:
