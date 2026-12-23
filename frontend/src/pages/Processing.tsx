@@ -22,14 +22,25 @@ export function Processing() {
   const [status, setStatus] = useState("problems");
   const [page, setPage] = useState(1);
   const inbound = useQuery({ queryKey: ["inbound", status, page], queryFn: () => api<{ total: number; counts: Record<string, number>; items: Inbound[] }>(`/api/inbound${qs({ status, page })}`) });
-  const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => api<{ last: Record<string, { status: string; started_at: string; error: string | null }>; items: Job[] }>("/api/jobs?limit=30"), refetchInterval: 10_000 });
+  const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => api<{ last: Record<string, { status: string; started_at: string; error: string | null }>; items: Job[];
+                                                                      worker: { seen_at: string | null; version: string | null; stale: boolean } }>("/api/jobs?limit=30"), refetchInterval: 10_000 });
   const run = useMutation({ mutationFn: (job: string) => post(`/api/jobs/${job}`), onSuccess: () => qc.invalidateQueries({ queryKey: ["jobs"] }) });
   const c = inbound.data?.counts ?? {};
 
   return (
     <>
       <div className="page-head"><h1>Mail processing</h1><span className="muted">Mailbox fetches, parse errors and background jobs</span></div>
-      <Card title="Background jobs">
+      <Card title="Background jobs" actions={jobs.data && (
+        <span className="small" title={jobs.data.worker.version ? `version ${jobs.data.worker.version}` : undefined}>
+          Worker {jobs.data.worker.seen_at ? <>last seen {ago(jobs.data.worker.seen_at)}</> : "never seen"}{" "}
+          {jobs.data.worker.stale ? <Pill tone="critical">not running</Pill> : <Pill tone="good">running</Pill>}
+        </span>)}>
+        {jobs.data?.worker.stale && (
+          <div className="alert alert-critical" style={{ marginBottom: 12 }}>
+            The worker has not signed in recently, so no mail is fetched and no checks run. On the server:
+            <span className="mono"> docker compose ps worker</span> and <span className="mono">docker compose logs --tail 100 worker</span>.
+          </div>
+        )}
         {jobs.isPending ? <Loading /> : jobs.isError ? <ErrorBox error={jobs.error} /> : (
           <div className="table-wrap"><table>
             <thead><tr><th>Job</th><th>Last run</th><th>Result</th><th></th></tr></thead>

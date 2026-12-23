@@ -24,6 +24,8 @@ def _no_real_github(monkeypatch):
 
     monkeypatch.setattr("dmarc.updates._default_client",
                         lambda timeout: httpx.Client(transport=httpx.MockTransport(refuse)))
+    # ...and never a real Teams/Slack webhook.
+    monkeypatch.setattr("dmarc.webhook._default_client", lambda: httpx.Client(transport=httpx.MockTransport(refuse)))
 
 
 @pytest.fixture
@@ -60,7 +62,7 @@ def session(engine):
         conn.execute(text(
             "TRUNCATE auth_result, aggregate_record, aggregate_report, forensic_report, inbound_message, domain, "
             "app_setting, job_run, ip_info, dns_check, daily_stat, source_classification, app_user, audit_log, "
-            "alert_state, alert_event, secret_setting, user_session "
+            "alert_state, alert_event, secret_setting, user_session, worker_heartbeat "
             "RESTART IDENTITY CASCADE"
         ))
     with Session(engine) as s:

@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 SECRETS = {
     "graph.client_secret": "Microsoft Graph client secret",
     "updates.github_token": "GitHub token for the update check (only needed for a private repository)",
+    "notify.webhook_url": "Webhook URL for urgent notifications (Teams, Slack or other); contains a token",
 }
 
 

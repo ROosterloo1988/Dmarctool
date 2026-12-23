@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -180,7 +180,7 @@ def inbound(status: str | None = Query(None, pattern="^(processed|duplicate|part
 
 
 @router.get("/jobs")
-def jobs(limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
+def jobs(request: Request, limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
     j = m.JobRun
     rows = db.scalars(select(j).order_by(j.created_at.desc(), j.id.desc()).limit(limit))
     last = {}
@@ -189,7 +189,11 @@ def jobs(limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
                        .order_by(j.started_at.desc().nulls_last()).limit(1)).first()
         if r:
             last[job] = {"status": r.status, "started_at": r.started_at, "finished_at": r.finished_at, "error": r.error}
-    return {"last": last, "items": [
+    hb = db.get(m.WorkerHeartbeat, 1)
+    stale_after = timedelta(minutes=request.app.state.settings.worker_stale_minutes)
+    worker = {"seen_at": hb.seen_at if hb else None, "version": hb.version if hb else None,
+              "stale": hb is None or datetime.now(UTC) - hb.seen_at > stale_after}
+    return {"last": last, "worker": worker, "items": [
         {"id": r.id, "job": r.job, "status": r.status, "requested_by": r.requested_by, "created_at": r.created_at,
          "started_at": r.started_at, "finished_at": r.finished_at, "stats": r.stats, "error": r.error} for r in rows]}
 
@@ -263,14 +267,65 @@ def audit_log(page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=5
 # --------------------------------------------------------------------------------------
 
 @router.get("/notifications", dependencies=[Depends(require_admin)])
-def notifications(limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
+def notifications(request: Request, limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
     e = m.AlertEvent
     rows = db.scalars(select(e).order_by(e.created_at.desc(), e.id.desc()).limit(limit))
-    open_problems = db.scalar(select(func.count()).select_from(m.AlertState).where(
-        m.AlertState.status == "open", m.AlertState.domain != "*")) or 0
-    return {"open_problems": open_problems, "items": [
+    a = m.AlertState
+    open_problems = db.scalar(select(func.count()).select_from(a).where(
+        a.status == "open", (a.domain != "*") | a.key.like("system:%"))) or 0
+    return {"open_problems": open_problems, "webhook": _webhook_status(db, request.app.state.settings), "items": [
         {"id": r.id, "created_at": r.created_at, "domain": r.domain, "kind": r.kind, "severity": r.severity,
-         "title": r.title, "immediate": r.immediate, "sent_at": r.sent_at, "send_error": r.send_error} for r in rows]}
+         "title": r.title, "immediate": r.immediate, "sent_at": r.sent_at, "send_error": r.send_error,
+         "webhook_sent_at": r.webhook_sent_at, "webhook_error": r.webhook_error} for r in rows]}
+
+
+def _webhook_status(db: Session, settings) -> dict[str, Any]:
+    from dmarc.secrets_store import get_secret, secret_status
+    from dmarc.webhook import host_of
+
+    status = secret_status(db, "notify.webhook_url", settings)
+    return {"format": appsettings.notify_config(db, settings).webhook_format, "configured": status["stored"],
+            "host": host_of(get_secret(db, "notify.webhook_url", settings)) if status["stored"] else None,
+            "updated_at": status.get("updated_at"), "updated_by": status.get("updated_by")}
+
+
+@router.put("/notifications/webhook")
+def notifications_webhook_set(body: SecretIn, request: Request, db: Session = Depends(get_db),
+                              user: CurrentUser = Depends(require_admin)):
+    from dmarc.secrets_store import SecretStoreError, set_secret
+    from dmarc.webhook import validate_url
+
+    try:
+        set_secret(db, "notify.webhook_url", validate_url(body.value), user.label, request.app.state.settings)
+    except (ValueError, SecretStoreError) as exc:
+        raise HTTPException(422, str(exc)) from None
+    audit(db, request, user.label, "secret_set", "notify.webhook_url")  # never the URL: it holds a token
+    return _webhook_status(db, request.app.state.settings)
+
+
+@router.delete("/notifications/webhook")
+def notifications_webhook_delete(request: Request, db: Session = Depends(get_db),
+                                 user: CurrentUser = Depends(require_admin)):
+    from dmarc.secrets_store import delete_secret
+
+    if delete_secret(db, "notify.webhook_url"):
+        audit(db, request, user.label, "secret_delete", "notify.webhook_url")
+    return _webhook_status(db, request.app.state.settings)
+
+
+@router.post("/notifications/webhook/test")
+def notifications_webhook_test(request: Request, db: Session = Depends(get_db),
+                               user: CurrentUser = Depends(require_admin)):
+    from dmarc.alerts import send_webhook_test
+    from dmarc.webhook import WebhookError
+
+    try:
+        host = send_webhook_test(db, request.app.state.settings, requested_by=user.label,
+                                 client=getattr(request.app.state, "webhook_client", None))
+    except (ValueError, WebhookError) as exc:
+        raise HTTPException(422, f"test not sent: {exc}") from None
+    audit(db, request, user.label, "notify_webhook_test", host)
+    return {"sent_to": host}
 
 
 @router.post("/notifications/test")

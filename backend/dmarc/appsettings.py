@@ -68,6 +68,16 @@ def _graph_auth_mode(v: Any) -> str | None:
     return v
 
 
+WEBHOOK_FORMATS = ("off", "teams", "slack", "json")
+
+
+def _webhook_format(v: Any) -> str:
+    v = str(v or "off").strip().lower()
+    if v not in WEBHOOK_FORMATS:
+        raise SettingError(f"must be one of: {', '.join(WEBHOOK_FORMATS)}")
+    return v
+
+
 def _folder(v: Any) -> str:
     v = str(v or "").strip().strip("/")
     if not v or len(v) > 255 or any(not seg.strip() for seg in v.split("/")):
@@ -163,6 +173,12 @@ DEFINITIONS: dict[str, SettingDef] = {
                    "Mention a new version in the daily summary e-mail"),
         SettingDef("notify.pass_drop_points", "notify_pass_drop_points", _float_range(0.5, 100),
                    "Report a drop of the DMARC pass rate of at least this many percentage points"),
+        SettingDef("notify.job_failures", "notify_job_failures", _int_range(1, 100),
+                   "Report a job (mail fetch, DNS check, ...) that fails this many times in a row"),
+        SettingDef("notify.no_reports_days", "notify_no_reports_days", _int_range(1, 90),
+                   "Report a domain that received no aggregate reports for this many days"),
+        SettingDef("notify.webhook_format", "notify_webhook_format", _webhook_format,
+                   "Second channel for urgent notifications: off, teams, slack or json"),
     ]
 }
 
@@ -244,6 +260,9 @@ class NotifyConfig:
     digest_hour_utc: int
     new_source_min_messages: int
     pass_drop_points: float
+    job_failures: int = 3
+    no_reports_days: int = 3
+    webhook_format: str = "off"
 
 
 def notify_config(session: Session, settings: Settings | None = None) -> NotifyConfig:
@@ -254,4 +273,7 @@ def notify_config(session: Session, settings: Settings | None = None) -> NotifyC
         digest_hour_utc=int(v["notify.digest_hour_utc"]),
         new_source_min_messages=int(v["notify.new_source_min_messages"]),
         pass_drop_points=float(v["notify.pass_drop_points"]),
+        job_failures=int(v["notify.job_failures"]),
+        no_reports_days=int(v["notify.no_reports_days"]),
+        webhook_format=str(v["notify.webhook_format"]),
     )
