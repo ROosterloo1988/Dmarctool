@@ -408,7 +408,9 @@ def _error_from(resp: httpx.Response) -> GraphError:
         pass
     hint = ""
     if resp.status_code == 403 or code == "ErrorAccessDenied":
-        hint = " (check the Exchange RBAC for Applications scope for this mailbox)"
+        hint = (" (Exchange has not granted this identity access to the mailbox: check New-ServicePrincipal with the "
+                "App ID and Object ID of the Enterprise application, and the role assignments "
+                "Application Mail.ReadWrite / Mail.Send in the scope for this mailbox)")
     elif resp.status_code == 404 and code in ("ErrorInvalidUser", "MailboxNotEnabledForRESTAPI", "ResourceNotFound"):
         hint = " (check the mailbox address)"
     return GraphError(f"Graph error {resp.status_code} {code or ''}: {message or resp.text[:200]}{hint}", resp.status_code, code)
