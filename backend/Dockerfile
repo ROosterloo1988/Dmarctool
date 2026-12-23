@@ -8,7 +8,7 @@
 # application itself runs from /app (PYTHONPATH), so nothing unpinned is installed.
 
 # --- 1. Frontend -------------------------------------------------------------------------
-FROM node:22-alpine AS frontend
+FROM node:26-alpine AS frontend
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
