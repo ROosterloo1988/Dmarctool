@@ -1,4 +1,4 @@
-# Overstappen op managed identities
+# Signet: overstappen op managed identities
 
 Na deze overstap staan er geen client secrets en geen certificaten meer op de server. Er zijn
 twee koppelingen, elk met een eigen **user-assigned managed identity** die aan de VM hangt.

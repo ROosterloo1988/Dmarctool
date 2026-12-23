@@ -129,6 +129,8 @@ code, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 .wordmark-name { display: block; color: var(--text); }
 .wordmark-tagline { font-size: var(--fs-xs); color: var(--text-2); margin-top: 3px; white-space: nowrap; }
 .login-brand .wordmark-tagline { font-size: var(--fs-sm); }
+.brand .wordmark { align-items: flex-start; }
+.brand .wordmark-tagline { white-space: normal; }
 .nav a { display: block; padding: 7px 10px; border-radius: 6px; color: var(--text-2); font-weight: 500; }
 .nav a:hover { background: var(--surface-2); text-decoration: none; color: var(--text); }
 .nav a.active { background: var(--tint-info); color: var(--info-ink); }

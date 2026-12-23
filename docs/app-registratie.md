@@ -1,4 +1,4 @@
-# App-registraties in Entra ID
+# Signet: app-registraties in Entra ID
 
 Er zijn twee koppelingen met Microsoft. Houd ze gescheiden, zodat het inlogportaal nooit
 rechten op de mailbox heeft.

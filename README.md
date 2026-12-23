@@ -1,8 +1,16 @@
-# DMARC-rapportagesysteem
+<p><img src="frontend/public/logo-lockup.svg" alt="Signet – DMARC monitoring &amp; enforcement" height="64"></p>
 
-Leest DMARC-aggregate reports (RUA) en forensic/failure reports (RUF) in, slaat ze op in
-PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naar
+# Signet — DMARC monitoring & enforcement
+
+Signet leest DMARC-aggregate reports (RUA) en forensic/failure reports (RUF) in, slaat ze op
+in PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naar
 `p=quarantine` / `p=reject` gaan voor je eigen domeinen.
+
+> De naam: een *signet* is een zegelring. Het zegel bewijst wie de afzender is, en dat is
+> precies wat DMARC controleert. Logo en kleuren: [docs/huisstijl.md](docs/huisstijl.md).
+>
+> Technische namen blijven zoals ze waren, zodat bestaande installaties blijven werken: het
+> CLI-commando `dmarc`, het prefix `DMARC_`, de database en het Compose-project `dmarc`.
 
 > **Status: alle 5 fases zijn gebouwd** — parser, ophalen via Graph, DNS-controle en
 > verrijking, webinterface met SSO en meldingen per mail.
