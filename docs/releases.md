@@ -65,3 +65,33 @@ uit de broncode van de tag.
   variabele `SIGNET_PUBLISH_IMAGE` op `true`. De workflow publiceert dan ook
   `ghcr.io/<eigenaar>/signet:vX.Y.Z`, met een build-attestation. Servers gebruiken dit alleen
   met `SIGNET_SOURCE=ghcr` in `/etc/signet.conf`. Standaard bouwen ze zelf.
+
+## Afhankelijkheden bijwerken
+
+Python-pakketten staan vast in `backend/requirements.lock` (productie) en
+`backend/requirements-dev.lock` (tests en tools), met hashes. Het image installeert alleen
+wat daarin staat. Dependabot stelt wekelijks updates voor, en die gaan eerst door CI.
+
+Na een wijziging in `backend/pyproject.toml` maak je de lockfiles opnieuw (vanuit `backend/`,
+met [uv](https://docs.astral.sh/uv/)):
+
+```bash
+uv pip compile --python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes pyproject.toml -o requirements.lock
+```
+
+```bash
+uv pip compile --python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes --extra dev pyproject.toml -o requirements-dev.lock
+```
+
+De lockfiles gelden voor Linux op x86_64, zoals een standaard Azure-VM. Voor een ARM-VM
+maak je ze opnieuw met `--python-platform aarch64-manylinux_2_28`.
+
+## CI
+
+Bij elke pull request en op `main` draait de workflow **CI**:
+- `ruff`, de tests met PostgreSQL en `pip-audit`;
+- de frontend-build met typecheck, de contrastcontrole en `npm audit`;
+- een build van het productie-image, de controle dat er geen testtools in zitten, en een
+  Trivy-scan op HIGH en CRITICAL waarvoor een oplossing bestaat.
+
+Merge pas als CI groen is.
