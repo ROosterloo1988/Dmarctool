@@ -1,19 +1,25 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { post } from "../api";
+import { pageTitle } from "../brand";
+import { Wordmark } from "./Logo";
 import { useApp } from "../context";
 
-const Logo = () => (
-  <svg width="22" height="22" viewBox="0 0 16 16" aria-hidden="true">
-    <path d="M8 1l6 3v4c0 3.5-2.6 6.3-6 7-3.4-.7-6-3.5-6-7V4z" fill="var(--accent)" />
-    <path d="M5 8.2l2 2 4-4" stroke="#fff" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
+const TITLES: [RegExp, string][] = [
+  [/^\/$/, "Dashboard"], [/^\/sources/, "Sending sources"], [/^\/recommendations/, "Recommendations"],
+  [/^\/dns/, "DNS check"], [/^\/records/, "Records"], [/^\/reports\/./, "Report"], [/^\/reports/, "Reports"],
+  [/^\/ips\//, "IP address"], [/^\/forensic\/./, "Failure report"], [/^\/forensic/, "Failure reports"],
+  [/^\/processing/, "Mail processing"], [/^\/settings/, "Settings"], [/^\/users/, "Users & audit"],
+];
 
 export function Layout() {
   const { me, isAdmin, domains, domain, setDomain } = useApp();
   const [open, setOpen] = useState(false);
   const loc = useLocation();
+  useEffect(() => {
+    const hit = TITLES.find(([re]) => re.test(loc.pathname));
+    document.title = pageTitle(hit?.[1]);
+  }, [loc.pathname]);
 
   const logout = async () => {
     const r = await post<{ redirect: string }>("/auth/logout");
@@ -27,7 +33,7 @@ export function Layout() {
   return (
     <div className="shell">
       <aside className={`sidebar ${open ? "open" : ""}`} aria-label="Main navigation">
-        <div className="brand"><Logo /> DMARC Portal</div>
+        <div className="brand"><Wordmark size={30} tagline /></div>
         <nav className="nav">
           {link("/", "Dashboard")}
           {link("/sources", "Sending sources")}

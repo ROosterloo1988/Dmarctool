@@ -1,8 +1,8 @@
 """Minimal Microsoft Graph client for reading and moving mail in one (shared) mailbox.
 
-Authentication uses the OAuth2 client-credentials flow (app-only) with either a
-certificate (recommended) or a client secret. Access to mailboxes must be restricted
-in Exchange Online (RBAC for Applications), see docs/app-registratie.md.
+Authentication (app-only) uses a user-assigned managed identity of the VM (recommended), or an
+app registration with a certificate or client secret. Access to mailboxes must be restricted in
+Exchange Online (RBAC for Applications), see docs/managed-identity.md and docs/app-registratie.md.
 """
 
 from __future__ import annotations
@@ -67,21 +67,26 @@ class GraphCredentials:
     client_id: str | None
     client_secret: str | None = field(default=None, repr=False)
     certificate_path: str | None = None
-    credential_source: str = "none"  # portal | environment-certificate | environment-secret | none
+    # portal | environment-certificate | environment-secret | managed-identity | none
+    credential_source: str = "none"
+    auth_mode: str | None = None  # explicit mode, or None for the previous behaviour
+    managed_identity_client_id: str | None = None
 
     @property
     def fingerprint(self) -> str:
         import hashlib
 
-        raw = f"{self.tenant_id}|{self.client_id}|{self.client_secret}|{self.certificate_path}"
+        raw = (f"{self.auth_mode}|{self.managed_identity_client_id}|{self.tenant_id}|{self.client_id}|"
+               f"{self.client_secret}|{self.certificate_path}")
         return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def graph_credentials(session, settings: Settings | None = None) -> GraphCredentials:
-    """Effective credentials: values entered in the admin portal win over the environment.
+    """Effective credentials. Values entered in the admin portal win over the environment.
 
-    Credential order: client secret stored in the portal, then DMARC_GRAPH_CERTIFICATE_PATH,
-    then DMARC_GRAPH_CLIENT_SECRET.
+    With an explicit ``graph.auth_mode`` only that method is used, never another one as a silent
+    fallback. Without one (older installations): portal secret, then certificate, then environment
+    secret.
     """
     from dmarc.appsettings import get_all
     from dmarc.secrets_store import get_secret
@@ -89,32 +94,104 @@ def graph_credentials(session, settings: Settings | None = None) -> GraphCredent
     s = settings or get_settings()
     values = get_all(session, s)
     tenant, client = values["graph.tenant_id"]["value"], values["graph.client_id"]["value"]
-    stored = get_secret(session, "graph.client_secret", s)
+    mode = values["graph.auth_mode"]["value"] or None
+    mi = values["graph.managed_identity_client_id"]["value"] or None
+    env_secret = s.graph_client_secret.get_secret_value() if s.graph_client_secret else None
+
+    def creds(secret=None, cert=None, source="none") -> GraphCredentials:
+        return GraphCredentials(tenant, client, secret, cert, source, mode, mi)
+
+    if mode == "managed_identity":
+        return creds(source="managed-identity" if mi else "none")
+    stored = get_secret(session, "graph.client_secret", s) if mode in (None, "client_secret") else None
+    if mode == "certificate":
+        return creds(cert=s.graph_certificate_path, source="environment-certificate") if s.graph_certificate_path \
+            else creds()
+    if mode == "client_secret":
+        if stored:
+            return creds(secret=stored, source="portal")
+        return creds(secret=env_secret, source="environment-secret") if env_secret else creds()
     if stored:
-        return GraphCredentials(tenant, client, stored, None, "portal")
+        return creds(secret=stored, source="portal")
     if s.graph_certificate_path:
-        return GraphCredentials(tenant, client, None, s.graph_certificate_path, "environment-certificate")
-    if s.graph_client_secret:
-        return GraphCredentials(tenant, client, s.graph_client_secret.get_secret_value(), None, "environment-secret")
-    return GraphCredentials(tenant, client, None, None, "none")
+        return creds(cert=s.graph_certificate_path, source="environment-certificate")
+    if env_secret:
+        return creds(secret=env_secret, source="environment-secret")
+    return creds()
 
 
-def msal_token_provider(settings: Settings, creds: GraphCredentials | None = None) -> Callable[[], str]:
-    """Return a callable that yields a (cached) app-only access token."""
+class GraphAuthError(GraphError):
+    """Authentication to Graph failed (token could not be obtained)."""
+
+
+class _MsalAppTokenProvider:
+    """App registration (certificate or secret) via MSAL's confidential client."""
+
+    def __init__(self, app):
+        self._app = app
+
+    def token(self, force_refresh: bool = False) -> str:
+        if force_refresh:
+            self._app.remove_tokens_for_client()  # otherwise MSAL hands out the same cached token again
+        result = self._app.acquire_token_for_client(scopes=[GRAPH_SCOPE])
+        if "access_token" not in result:
+            desc = (result.get("error_description") or "").splitlines()
+            raise GraphAuthError(f"token request failed: {result.get('error')}: {desc[0] if desc else ''}",
+                                 code=result.get("error"))
+        return result["access_token"]
+
+    def __call__(self) -> str:
+        return self.token()
+
+
+class _ManagedIdentityTokenProvider:
+    """User-assigned managed identity on the VM (no secret, no certificate)."""
+
+    def __init__(self, client_id: str, http_client=None):
+        from dmarc.identity import GRAPH_RESOURCE, ManagedIdentityToken
+
+        self._mi = ManagedIdentityToken(client_id, GRAPH_RESOURCE, http_client)
+
+    def token(self, force_refresh: bool = False) -> str:
+        from dmarc.identity import IdentityError
+
+        try:
+            return self._mi.token(force_refresh)
+        except IdentityError as exc:
+            raise GraphAuthError(str(exc), code=exc.code) from None
+
+    def __call__(self) -> str:
+        return self.token()
+
+
+def msal_token_provider(settings: Settings, creds: GraphCredentials | None = None, http_client=None):
+    """Return a token provider: callable, and ``provider.token(force_refresh=True)`` after a 401."""
     import msal
 
     if creds is None:  # environment only (no database), e.g. scripts
         secret = settings.graph_client_secret.get_secret_value() if settings.graph_client_secret else None
+        mode = settings.graph_auth_mode or None
+        source = ("managed-identity" if mode == "managed_identity" else
+                  "environment-certificate" if settings.graph_certificate_path else "environment-secret")
         creds = GraphCredentials(settings.graph_tenant_id, settings.graph_client_id, secret,
-                                 settings.graph_certificate_path,
-                                 "environment-certificate" if settings.graph_certificate_path else "environment-secret")
+                                 settings.graph_certificate_path, source, mode, settings.graph_managed_identity_client_id)
+
+    if creds.auth_mode == "managed_identity":
+        if not creds.managed_identity_client_id:
+            raise GraphNotConfigured("authentication method is managed_identity, but no managed identity client ID "
+                                     "is set (Settings > Microsoft 365 connection)")
+        return _ManagedIdentityTokenProvider(creds.managed_identity_client_id, http_client)
+
     if not (creds.tenant_id and creds.client_id):
         raise GraphNotConfigured("Graph tenant ID and client ID are not set (Settings > Microsoft 365 connection)")
-
     if creds.certificate_path and not creds.client_secret:
         credential = _certificate_credential(settings, creds.certificate_path)
     elif creds.client_secret:
         credential = creds.client_secret
+    elif creds.auth_mode == "certificate":
+        raise GraphNotConfigured("authentication method is certificate, but DMARC_GRAPH_CERTIFICATE_PATH is not set")
+    elif creds.auth_mode == "client_secret":
+        raise GraphNotConfigured("authentication method is client_secret, but no client secret is stored")
     else:
         raise GraphNotConfigured("no Graph client secret or certificate configured (Settings > Microsoft 365 connection)")
 
@@ -123,16 +200,7 @@ def msal_token_provider(settings: Settings, creds: GraphCredentials | None = Non
         client_credential=credential,
         authority=f"{settings.graph_authority_host.rstrip('/')}/{creds.tenant_id}",
     )
-
-    def get_token() -> str:
-        result = app.acquire_token_for_client(scopes=[GRAPH_SCOPE])  # cached by msal until expiry
-        if "access_token" not in result:
-            desc = (result.get("error_description") or "").splitlines()
-            raise GraphError(f"token request failed: {result.get('error')}: {desc[0] if desc else ''}",
-                             code=result.get("error"))
-        return result["access_token"]
-
-    return get_token
+    return _MsalAppTokenProvider(app)
 
 
 def _certificate_credential(settings: Settings, path: str) -> dict[str, str]:
@@ -178,14 +246,23 @@ class GraphMailbox:
     def close(self) -> None:
         self._http.close()
 
+    def _get_token(self, force_refresh: bool) -> str:
+        provider_token = getattr(self._token, "token", None)
+        if callable(provider_token):
+            return provider_token(force_refresh=force_refresh)
+        return self._token()
+
     # -- low level ----------------------------------------------------------------------
 
     def _request(self, method: str, url: str, *, stream_limit: int | None = None, **kw: Any) -> httpx.Response | bytes:
         if not url.startswith("http"):
             url = self._base + url
         refreshed = False
+        force = False
+        extra_headers = kw.pop("headers", {})
         for attempt in range(1, self._max_retries + 1):
-            headers = {"Authorization": f"Bearer {self._token()}", **kw.pop("headers", {})}
+            headers = {"Authorization": f"Bearer {self._get_token(force)}", **extra_headers}
+            force = False
             try:
                 if stream_limit is not None:
                     with self._http.stream(method, url, headers=headers, **kw) as resp:
@@ -203,7 +280,7 @@ class GraphMailbox:
             if resp.status_code < 400:
                 return resp
             if resp.status_code == 401 and not refreshed:
-                refreshed = True  # token may have just expired; msal will fetch a new one
+                refreshed = force = True  # drop the cached token: MSAL would return the same one
                 continue
             if resp.status_code in RETRY_STATUS and attempt < self._max_retries:
                 delay = _retry_after(resp) or min(2 ** attempt, 60)
@@ -331,7 +408,9 @@ def _error_from(resp: httpx.Response) -> GraphError:
         pass
     hint = ""
     if resp.status_code == 403 or code == "ErrorAccessDenied":
-        hint = " (check the Exchange RBAC for Applications scope for this mailbox)"
+        hint = (" (Exchange has not granted this identity access to the mailbox: check New-ServicePrincipal with the "
+                "App ID and Object ID of the Enterprise application, and the role assignments "
+                "Application Mail.ReadWrite / Mail.Send in the scope for this mailbox)")
     elif resp.status_code == 404 and code in ("ErrorInvalidUser", "MailboxNotEnabledForRESTAPI", "ResourceNotFound"):
         hint = " (check the mailbox address)"
     return GraphError(f"Graph error {resp.status_code} {code or ''}: {message or resp.text[:200]}{hint}", resp.status_code, code)

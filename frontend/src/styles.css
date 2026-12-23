@@ -27,10 +27,24 @@
   --tint-serious: #fdece3;
   --tint-critical: #fde8e8;
   --tint-info: #e7f0fc;
+  /* brand (logo and brand moments only; never for buttons or status) */
+  --brand-wax: #a8231c;
+  --brand-emboss: #fde3dc;
+  --brand-ink: #8c1d17;
+  --brand-tint: #fbebe8;
+  /* typography */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 14px;
+  --fs-md: 15px;
+  --fs-lg: 20px;
+  --fs-xl: 26px;
   --radius: 8px;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 14px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-base);
   line-height: 1.45;
 }
 
@@ -44,7 +58,7 @@
     --text: #efefef;
     --text-2: #a3a9b2;
     --link: #6aabf1;
-    --accent: #338ced;
+    --accent: #2370cd; /* white text must reach 4.5:1 */
     --focus: #6aabf1;
     --series-pass: #338ced;
     --series-fail: #e76624;
@@ -59,6 +73,10 @@
     --tint-serious: #3a2318;
     --tint-critical: #3d1b1b;
     --tint-info: #15273f;
+    --brand-wax: #e0483d;
+    --brand-emboss: #fff1ed;
+    --brand-ink: #ffa094;
+    --brand-tint: #2a1714;
   }
 }
 :root[data-theme="dark"] {
@@ -70,7 +88,7 @@
   --text: #efefef;
   --text-2: #a3a9b2;
   --link: #6aabf1;
-  --accent: #338ced;
+  --accent: #2370cd; /* white text must reach 4.5:1 */
   --focus: #6aabf1;
   --series-pass: #338ced;
   --series-fail: #e76624;
@@ -85,6 +103,10 @@
   --tint-serious: #3a2318;
   --tint-critical: #3d1b1b;
   --tint-info: #15273f;
+  --brand-wax: #e0483d;
+  --brand-emboss: #fff1ed;
+  --brand-ink: #ffa094;
+  --brand-tint: #2a1714;
 }
 
 * { box-sizing: border-box; }
@@ -92,17 +114,23 @@ html, body, #root { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
-h1 { font-size: 20px; margin: 0; font-weight: 650; }
-h2 { font-size: 15px; margin: 0; font-weight: 600; }
+h1 { font-size: var(--fs-lg); margin: 0; font-weight: 650; }
+h2 { font-size: var(--fs-md); margin: 0; font-weight: 600; }
 h3 { font-size: 14px; margin: 16px 0 8px; font-weight: 600; }
-code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
+code, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* ---------- layout ---------- */
 .shell { display: grid; grid-template-columns: 220px 1fr; min-height: 100%; }
 .sidebar { background: var(--surface); border-right: 1px solid var(--border); padding: 16px 12px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
-.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; padding: 4px 8px 16px; color: var(--text); }
-.brand svg { flex: none; }
+.brand { padding: 4px 8px 18px; color: var(--text); }
+.wordmark { display: inline-flex; align-items: center; gap: 10px; }
+.wordmark-text { display: flex; flex-direction: column; line-height: 1.1; }
+.wordmark-name { display: block; color: var(--text); }
+.wordmark-tagline { font-size: var(--fs-xs); color: var(--text-2); margin-top: 3px; white-space: nowrap; }
+.login-brand .wordmark-tagline { font-size: var(--fs-sm); }
+.brand .wordmark { align-items: flex-start; }
+.brand .wordmark-tagline { white-space: normal; }
 .nav a { display: block; padding: 7px 10px; border-radius: 6px; color: var(--text-2); font-weight: 500; }
 .nav a:hover { background: var(--surface-2); text-decoration: none; color: var(--text); }
 .nav a.active { background: var(--tint-info); color: var(--info-ink); }

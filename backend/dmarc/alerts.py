@@ -24,6 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from dmarc.appsettings import NotifyConfig, mailbox_config, notify_config
+from dmarc.branding import BRAND_COLOR, FULL_NAME, PRODUCT_NAME, TAGLINE
 from dmarc.config import Settings, get_settings
 from dmarc.db import models as m
 from dmarc.dnscheck.run import latest_check
@@ -190,16 +191,17 @@ def render(events: list[m.AlertEvent], digest: bool, base: str) -> tuple[str, st
     """(subject, html, text) for a set of events. All dynamic values are HTML-escaped."""
     crit = sum(1 for e in events if e.severity == "critical")
     if digest:
-        subject = f"DMARC daily summary: {len(events)} item(s)" + (f", {crit} need action" if crit else "")
+        subject = f"{PRODUCT_NAME}: DMARC daily summary: {len(events)} item(s)" + (f", {crit} need action" if crit else "")
     else:
-        subject = events[0].title if len(events) == 1 else f"DMARC: {len(events)} problems need action"
+        subject = (f"{PRODUCT_NAME}: {events[0].title}" if len(events) == 1
+                   else f"{PRODUCT_NAME}: {len(events)} DMARC problems need action")
     subject = subject[:250]
     order = {"critical": 0, "warning": 1, "info": 2}
     events = sorted(events, key=lambda e: (order.get(e.severity, 9), e.domain, e.created_at))
     rows, text_lines = [], []
     for e in events:
         body = html.escape(e.text or "").replace("\n", "<br>")
-        link = f'<br><a href="{html.escape(e.link, quote=True)}">Open in the DMARC portal</a>' if e.link else ""
+        link = f'<br><a href="{html.escape(e.link, quote=True)}">Open in {PRODUCT_NAME}</a>' if e.link else ""
         rows.append(
             f'<tr><td style="padding:10px 0;border-bottom:1px solid #e5e7eb">'
             f'<div style="font-size:12px;font-weight:600;color:{SEVERITY_COLOR.get(e.severity, "#333")}">'
@@ -208,13 +210,15 @@ def render(events: list[m.AlertEvent], digest: bool, base: str) -> tuple[str, st
             f'<div style="color:#444">{body}{link}</div></td></tr>')
         text_lines.append(f"[{SEVERITY_LABEL.get(e.severity, e.severity)}] {e.title}\n{e.text or ''}\n{e.link or ''}\n")
     intro = ("Summary of DMARC changes since the last summary." if digest
-             else "The DMARC portal found a problem that needs attention.")
+             else f"{PRODUCT_NAME} found a problem that needs attention.")
     html_body = (
         '<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#191919;max-width:680px">'
+        f'<div style="font-size:18px;font-weight:800;color:{BRAND_COLOR}">{html.escape(PRODUCT_NAME)}'
+        f'<span style="font-size:12px;font-weight:400;color:#666"> &middot; {html.escape(TAGLINE)}</span></div>'
         f'<p>{intro}</p><table style="width:100%;border-collapse:collapse">{"".join(rows)}</table>'
-        f'<p style="color:#666;font-size:12px">Sent by the DMARC portal ({html.escape(base)}). '
+        f'<p style="color:#666;font-size:12px">Sent by {html.escape(FULL_NAME)} ({html.escape(base)}). '
         'Change recipients or thresholds under Settings → Notifications.</p></div>')
-    text_body = intro + "\n\n" + "\n".join(text_lines) + f"\nSent by the DMARC portal ({base})."
+    text_body = intro + "\n\n" + "\n".join(text_lines) + f"\nSent by {FULL_NAME} ({base})."
     return subject, html_body, text_body
 
 
@@ -292,7 +296,7 @@ def send_test(session: Session, mailbox_factory: MailboxFactory, settings: Setti
     cfg = notify_config(session, s)
     if not cfg.recipients:
         raise ValueError("no recipients configured")
-    ev = _event(session, "*", "test", "info", "test", "Test notification from the DMARC portal",
+    ev = _event(session, "*", "test", "info", "test", "Test notification",
                 f"This is a test message requested by {requested_by or 'an administrator'}. "
                 "If you can read this, notifications work.", s.public_url, immediate=True, now=now)
     session.flush()

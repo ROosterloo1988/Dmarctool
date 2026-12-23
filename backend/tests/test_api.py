@@ -102,6 +102,10 @@ def test_health_and_unauthenticated(api_settings, sessions, tmp_path):
         assert h in r.headers
 
 
+def test_app_carries_the_product_name(app):
+    assert app.title == "Signet – DMARC monitoring & enforcement"
+
+
 def test_secret_key_required(settings, sessions):
     with pytest.raises(RuntimeError, match="SECRET_KEY"):
         create_app(settings, sessions)
@@ -450,7 +454,7 @@ def test_notifications_api(app, admin, viewer, session, mailbox_factory, fake_gr
     app.state.mailbox_factory = mailbox_factory
     r = admin.post("/api/notifications/test")
     assert r.json() == {"sent_to": ["it@example.com", "ciso@example.com"]}
-    assert fake_graph.sent[0]["message"]["subject"] == "Test notification from the DMARC portal"
+    assert fake_graph.sent[0]["message"]["subject"] == "Signet: Test notification"
     items = admin.get("/api/notifications").json()["items"]
     assert items[0]["kind"] == "test" and items[0]["sent_at"]
     assert viewer.get("/api/notifications").status_code == 403
@@ -495,3 +499,30 @@ def test_graph_connection_admin(app, admin, viewer, session, monkeypatch, fake_g
 
     assert admin.delete("/api/graph/secret").json()["client_secret"]["stored"] is False
     assert admin.put("/api/graph/secret", json={"value": ""}).status_code == 422
+
+
+def test_graph_connection_managed_identity(app, admin, monkeypatch, fake_graph):
+    import httpx
+
+    from dmarc import identity
+    from tests.test_identity import MI, FakeImds
+
+    identity._providers.clear()
+    assert admin.put("/api/settings/graph.auth_mode", json={"value": "managed_identity"}).status_code == 200
+    st = admin.get("/api/graph").json()
+    assert st["ready"] is False and st["effective_mode"] == "managed_identity"
+    admin.put("/api/settings/graph.managed_identity_client_id", json={"value": MI})
+    st = admin.get("/api/graph").json()
+    assert st["ready"] and st["credential_source"] == "managed-identity"
+    assert st["managed_identity_client_id"]["value"] == MI
+
+    monkeypatch.setattr(identity, "_default_http", lambda: FakeImds())
+    app.state.graph_http = httpx.Client(transport=fake_graph.transport())
+    admin.put("/api/settings/mailbox.address", json={"value": "dmarc@example.com"})
+    test = admin.post("/api/graph/test").json()
+    assert test["ok"] and "Managed identity" in test["steps"][0]["detail"] and "mi-object-id" in test["steps"][0]["detail"]
+
+    identity._providers.clear()
+    monkeypatch.setattr(identity, "_default_http", lambda: FakeImds("not_attached"))
+    test = admin.post("/api/graph/test").json()
+    assert test["ok"] is False and "not attached to this VM" in test["steps"][0]["detail"]

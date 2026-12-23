@@ -75,7 +75,7 @@ def test_gives_up_after_max_retries(settings):
 
 def test_access_denied_hint(settings):
     fake = FakeGraph(deny=True)
-    with pytest.raises(GraphError, match="RBAC for Applications") as exc:
+    with pytest.raises(GraphError, match="New-ServicePrincipal") as exc:
         client(fake, settings).resolve_folder("Inbox")
     assert exc.value.status == 403
 

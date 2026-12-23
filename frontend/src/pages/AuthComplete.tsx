@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BRAND } from "../brand";
 import { AUTH_CHANNEL } from "../session";
 
 // Landing page of the sign-in window: tells the original tab that the session is back, then closes.
@@ -21,7 +22,7 @@ export function AuthComplete() {
       <div className="card login-card">
         <h1>Signed in</h1>
         <p>You can close this window and continue in the original tab.</p>
-        <a className="btn" href="/">Open the portal here instead</a>
+        <a className="btn" href="/">Open {BRAND.name} here instead</a>
       </div>
     </div>
   );

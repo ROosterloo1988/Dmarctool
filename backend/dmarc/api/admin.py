@@ -312,9 +312,13 @@ def _graph_status(db: Session, settings) -> dict[str, Any]:
         "client_id": values["graph.client_id"],
         "client_secret": secret_status(db, "graph.client_secret", settings)
                          | {"environment": bool(settings.graph_client_secret)},
+        "auth_mode": values["graph.auth_mode"],
+        "managed_identity_client_id": values["graph.managed_identity_client_id"],
+        "effective_mode": creds.auth_mode or "automatic",
         "certificate_configured": bool(settings.graph_certificate_path),
         "credential_source": creds.credential_source,
-        "ready": bool(creds.tenant_id and creds.client_id and creds.credential_source != "none"),
+        "ready": creds.credential_source == "managed-identity"
+        or bool(creds.tenant_id and creds.client_id and creds.credential_source != "none"),
     }
 
 
@@ -349,6 +353,7 @@ def graph_delete_secret(request: Request, db: Session = Depends(get_db), user: C
 def graph_test(request: Request, db: Session = Depends(get_db), user: CurrentUser = Depends(require_admin)):
     """Check the connection step by step: token, read access to the source folder, folders."""
     from dmarc.graph import GraphError, GraphMailbox, graph_credentials, msal_token_provider
+    from dmarc.identity import token_facts
 
     settings = request.app.state.settings
     steps: list[dict[str, Any]] = []
@@ -357,10 +362,15 @@ def graph_test(request: Request, db: Session = Depends(get_db), user: CurrentUse
         steps.append({"step": name, "ok": ok, "detail": detail})
 
     cfg = appsettings.mailbox_config(db, settings)
+    creds = graph_credentials(db, settings)
     try:
-        token = msal_token_provider(settings, graph_credentials(db, settings))
-        token()
-        step("Access token", True, "Tenant ID, client ID and secret are valid.")
+        token = msal_token_provider(settings, creds)
+        facts = token_facts(token())
+        if creds.credential_source == "managed-identity":
+            step("Access token", True, f"Managed identity {creds.managed_identity_client_id} obtained a Graph token "
+                                       f"(service principal object ID {facts.object_id or 'unknown'}).")
+        else:
+            step("Access token", True, f"App registration token obtained ({creds.credential_source}).")
     except (GraphError, OSError, ValueError) as exc:
         step("Access token", False, str(exc))
         audit(db, request, user.label, "graph_test", None, ok=False)
