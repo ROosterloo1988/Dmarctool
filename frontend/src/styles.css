@@ -292,3 +292,5 @@ tr.expanded td { background: var(--surface-2); }
 .update-notice { display: flex; flex-direction: column; gap: 4px; margin: 12px 4px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: var(--fs-sm); text-decoration: none; }
 .update-notice:hover { background: var(--surface-2); text-decoration: none; }
 .update-notice .mono { color: var(--text-2); font-size: var(--fs-xs); }
+ul.plain { list-style: none; padding-left: 0; margin: 6px 0; }
+ul.plain li { padding: 2px 0; overflow-wrap: anywhere; }

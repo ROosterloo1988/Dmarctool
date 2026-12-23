@@ -13,7 +13,7 @@ export interface Recommendation {
 export interface Criterion { key: string; ok: boolean; text: string }
 
 export interface Readiness {
-  domain: string; status: "ready" | "almost" | "not_ready"; policy: string | null; pct: number;
+  domain: string; status: "ready" | "almost" | "not_ready"; policy: string | null; testing: boolean;
   pass_rate: number | null; legit_messages: number; total_messages: number; report_days: number;
   criteria: Criterion[]; unknown_failing: { key: string; name: string; messages: number }[];
   next_step: { title: string; text: string; actions: string[] } | null;

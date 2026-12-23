@@ -146,7 +146,68 @@ def test_readiness(loaded, session, settings):
     r = readiness(session, "example.com", NOW, settings)
     assert r["status"] == "ready" and r["pass_rate"] == 100.0
     assert r["next_step"]["title"] == "example.com is ready for p=quarantine"
-    assert "p=quarantine; pct=25; rua=mailto:dmarc@example.com" in r["next_step"]["actions"][0]
+    assert r["next_step"]["actions"][0] == 'Set _dmarc.example.com to "v=DMARC1; p=quarantine; t=y; rua=mailto:dmarc@example.com".'
+    assert "pct" not in str(r["next_step"]) and r["testing"] is False
+    assert "dkim" not in {c["key"] for c in r["criteria"]}  # only once quarantine is applied
+
+
+def _set_policy(session, record, reports_p=None, testing=None):
+    """Pretend the published record is ``record`` and the reports show ``reports_p``/``testing``."""
+    from dmarc.dnscheck.dmarc_record import check_dmarc
+    from dmarc.dnscheck.resolver import FakeResolver
+
+    dmarc, _ = check_dmarc("example.com", FakeResolver().add("_dmarc.example.com", "TXT", record))
+    check = session.scalars(select(m.DnsCheck)).one()
+    check.result = {**check.result, "dmarc": dmarc}
+    for rep in session.scalars(select(m.AggregateReport)):
+        rep.p, rep.testing = reports_p or rep.p, testing
+    session.commit()
+
+
+def test_readiness_towards_reject_needs_dkim_and_a_quarantine_period(loaded, session, settings):
+    session.add(m.SourceClassification(domain="example.com", source_key="sender:flowmailer", status="abuse"))
+    settings.min_report_days = 1
+    _set_policy(session, "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com", reports_p="quarantine")
+    r = readiness(session, "example.com", NOW, settings)
+    crit = {c["key"]: c for c in r["criteria"]}
+    assert crit["dkim"]["ok"] and r["dkim_rate"] >= 98
+    # The fixtures cover only a few days of p=quarantine.
+    assert not crit["quarantine_period"]["ok"] and "30 days" in crit["quarantine_period"]["text"]
+    assert r["status"] == "almost" and r["next_step"] is None
+
+    settings.reject_ready_quarantine_days = 1
+    r = readiness(session, "example.com", NOW, settings)
+    assert r["status"] == "ready" and r["next_step"]["title"] == "example.com is ready for p=reject"
+    assert "mailing lists" in r["next_step"]["text"] and "p=reject;" in r["next_step"]["actions"][0]
+
+
+def test_readiness_reports_under_none_do_not_count_as_quarantine(loaded, session, settings):
+    session.add(m.SourceClassification(domain="example.com", source_key="sender:flowmailer", status="abuse"))
+    settings.min_report_days = 1
+    settings.reject_ready_quarantine_days = 1
+    _set_policy(session, "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com", reports_p="quarantine", testing="y")
+    r = readiness(session, "example.com", NOW, settings)
+    assert not {c["key"]: c["ok"] for c in r["criteria"]}["quarantine_period"]  # t=y: none was applied
+
+
+def test_test_mode_next_step(loaded, session, settings):
+    session.add(m.SourceClassification(domain="example.com", source_key="sender:flowmailer", status="abuse"))
+    settings.min_report_days = 1
+    _set_policy(session, "v=DMARC1; p=quarantine; t=y; rua=mailto:dmarc@example.com")
+    r = readiness(session, "example.com", NOW, settings)
+    assert r["testing"] is True and r["next_step"]["title"] == "Take example.com out of test mode"
+    assert r["next_step"]["actions"] == ['Set _dmarc.example.com to "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com".']
+
+
+def test_reject_in_test_mode_is_not_done(loaded, session, settings):
+    session.add(m.SourceClassification(domain="example.com", source_key="sender:flowmailer", status="abuse"))
+    settings.min_report_days = 1
+    settings.reject_ready_quarantine_days = 1
+    _set_policy(session, "v=DMARC1; p=reject; t=y; rua=mailto:dmarc@example.com", reports_p="reject", testing="y")
+    r = readiness(session, "example.com", NOW, settings)
+    assert r["status"] == "ready" and r["next_step"]["title"] == "Take example.com out of test mode"
+    _set_policy(session, "v=DMARC1; p=reject; rua=mailto:dmarc@example.com", reports_p="reject")
+    assert readiness(session, "example.com", NOW, settings)["next_step"] is None
 
 
 def test_multiple_dmarc_records_blocks_readiness(loaded, session, settings, fake_dns):

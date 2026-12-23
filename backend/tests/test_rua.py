@@ -117,3 +117,15 @@ def test_invalid_source_ip():
     xml = fixture_bytes("src", "yahoo.xml").replace(b"209.85.220.41", b"not-an-ip")
     with pytest.raises(ReportParseError, match="source_ip"):
         parse_aggregate(xml)
+
+
+def test_rfc9990_sample_report():
+    """The sample report of RFC 9990, Appendix B, verbatim."""
+    r = parse_aggregate(fixture_bytes("rua", "rfc9990_sample.xml"))
+    assert r.org_name == "Sample Reporter" and r.report_id == "3v98abbp8ya9n3va8yr8oa3ya"
+    assert (r.policy.p, r.policy.sp, r.policy.np, r.policy.testing) == ("quarantine", "none", "none", "n")
+    assert r.policy.pct is None
+    [rec] = r.records
+    # "pass" is a new disposition in RFC 9990: DMARC passed, no policy applied.
+    assert rec.count == 123 and rec.disposition == "pass" and rec.dmarc_pass and rec.dkim_aligned
+    assert not rec.spf_aligned

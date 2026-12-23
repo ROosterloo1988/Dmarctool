@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     reject_ready_pass_rate: float = 98.0  # % of legitimate mail that must pass DMARC
     significant_messages: int = 10  # minimum failing messages before a source is reported
     min_report_days: int = 14
+    # RFC 9989 section 7.4: p=quarantine for about a month before p=reject.
+    reject_ready_quarantine_days: int = 30
 
     # --- Web UI / authentication -------------------------------------------------------
     secret_key: SecretStr | None = None  # signs session cookies; required for the API
