@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "mmdb-writer>=0.2", "ruff>=0.6", "pip-audit>=2.7"]
+dev = ["pytest>=8", "mmdb-writer>=0.2.7", "ruff>=0.6", "pip-audit>=2.7"]
 
 [project.scripts]
 dmarc = "dmarc.cli:main"
