@@ -39,7 +39,9 @@ def create_app(settings: Settings | None = None, sessions: sessionmaker[Session]
     app = FastAPI(title="DMARC reporting", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = s
     app.state.sessions = sessions or sessionmaker(bind=get_engine(s.database_url), expire_on_commit=False)
+    auth.validate_oidc_settings(s)
     app.state.oauth = auth.setup_oauth(s)
+    app.state.entra = None  # created on first use (see deps.get_entra); tests may inject a fake
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

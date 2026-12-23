@@ -138,7 +138,10 @@ class Worker:
             return run_fetch(self.sessions, self.mailbox_factory, self.settings).as_dict()
         with self.sessions() as session:
             if job == "purge":
+                from dmarc.api.sessions import purge_sessions
+
                 result = purge_expired(session, self.settings, self.now())
+                result["sessions_deleted"] = purge_sessions(session, self.now())
             elif job == "enrich":
                 result = self._enrich(session)
             elif job == "dnscheck":

@@ -11,7 +11,7 @@ PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naar
 
 1. **App-registraties en Application Gateway:** volg
    [docs/app-registratie.md](docs/app-registratie.md). Je hebt de mailbox-app (§1), de
-   portal-app (§2) en de Application Gateway (§2.1) nodig.
+   portal-app met de groepen (§2 en §2.1) en de Application Gateway (§2.2) nodig.
 2. **Configuratie:**
    ```bash
    cp .env.example .env
@@ -22,7 +22,8 @@ PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naar
    Vul in `.env` in:
    - `POSTGRES_PASSWORD`;
    - de portal: `DMARC_SECRET_KEY` (de uitvoer van het commando hierboven),
-     `DMARC_OIDC_CLIENT_ID` en `DMARC_OIDC_CLIENT_SECRET`;
+     `DMARC_OIDC_TENANT_ID` (de tenant-GUID), `DMARC_OIDC_CLIENT_ID` en
+     `DMARC_OIDC_CLIENT_SECRET`;
    - `FORWARDED_ALLOW_IPS`: het subnet van de Application Gateway.
 3. **Starten:** dit voert de migraties uit en start `api` (poort 8080), `worker` en `backup`.
    ```bash
@@ -50,16 +51,43 @@ PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naar
    ```
    Daarna in de UI: **Mail processing → Fetch mail → Run now**.
 
-## Webinterface (fase 4)
+## Webinterface
 
-**Inloggen:**
-- Via Microsoft Entra ID (OIDC, authorization code + PKCE, alleen jullie tenant).
-- De rol komt uit de app role in het token, en wordt bij elke login opnieuw gelezen:
+**Inloggen en rechten:**
+- Via Microsoft Entra ID (OIDC, authorization code + PKCE, alleen jullie tenant;
+  `DMARC_OIDC_TENANT_ID` moet de tenant-GUID zijn).
+- De rol komt **alleen** uit de app-rol in het token. Groepsnamen spelen geen rol: een
+  groep koppel je in Entra aan een app-rol (zie
+  [docs/app-registratie.md §2.1](docs/app-registratie.md)).
   - **DMARC.Admin**: alles;
-  - **DMARC.Viewer**: alles lezen en exporteren, behalve RUF.
-- Accounts zonder rol komen niet binnen.
-- Lokale noodaccounts gebruiken argon2-hashes. Na 5 foute pogingen volgt een lockout van
-  15 minuten, en er geldt een rate-limit per IP.
+  - **DMARC.Viewer**: alles lezen en exporteren, behalve RUF;
+  - beide rollen: admin;
+  - geen of een onbekende rol: geen toegang.
+- **Herbevestiging:** elke Entra-sessie wordt na `DMARC_SESSION_REVALIDATE_MINUTES`
+  (standaard 60) opnieuw bij Entra ID bevestigd. Dat gebeurt op de achtergrond met het
+  refresh token van de login, zonder redirect. Wat er dan gebeurt:
+  - **Rol ingetrokken, account niet meer toegewezen, uitgeschakeld of geblokkeerd:** alle
+    sessies van die gebruiker vervallen direct.
+  - **Rol gewijzigd:** de nieuwe rol geldt meteen, en de wijziging komt in het auditlog.
+  - **Entra ID onbereikbaar:** de sessie loopt nog `DMARC_SESSION_REVALIDATE_GRACE_MINUTES`
+    (standaard 15) door.
+  - **Entra vraagt een nieuwe login** (bijvoorbeeld MFA): de gebruiker logt opnieuw in in
+    een apart venster. De open pagina en wat in een formulier staat blijven bewaard, en
+    het onderbroken verzoek wordt daarna opnieuw verstuurd.
+
+  Wie uit de groep wordt gehaald, verliest de toegang dus binnen maximaal 60 minuten (plus
+  de uitstelperiode als Entra ID onbereikbaar is).
+- **Sessies** staan server-side in de database. De cookie bevat alleen een willekeurig
+  token. Een sessie duurt maximaal `DMARC_SESSION_HOURS` (standaard 8). Uitloggen of een
+  account uitschakelen beëindigt de sessies direct.
+- **Auditlog:**
+  - bij elke login: welke app-rollen in het token zaten en welke portaalrol daaruit volgde;
+  - bij een geweigerde login: een vaste reden (`no_role`, `other_tenant`, `disabled`,
+    `invalid_token`, `entra_error`);
+  - rolwijzigingen en ingetrokken sessies;
+  - tokens worden nooit gelogd.
+- **Lokale noodaccounts:** argon2-hashes, een lockout van 15 minuten na 5 foute pogingen
+  en een rate-limit per IP. Ze worden niet bij Entra herbevestigd.
 
 **Pagina's:**
 
@@ -75,18 +103,21 @@ PostgreSQL en toont de resultaten in een webinterface. Het doel is veilig naar
 | Failure reports | RUF, alleen voor admins. Elke keer dat iemand er een bekijkt, komt dat in het auditlog |
 | Mail processing | Status van de worker-jobs met "Run now", en alle verwerkte mail met de problemen bovenaan |
 | Settings | Domeinen beheren (ook "parked"), en mailboxadres, mappen en interval wijzigen |
-| Users & audit | Gebruikers uitschakelen, rollen van lokale accounts, en het auditlog (logins, wijzigingen, exports) |
+| Users & audit | Per gebruiker de rol, de herkomst ("Entra app role" of lokaal account), wanneer Entra de rol het laatst bevestigde, de app-rollen uit het laatste token en het aantal open sessies; gebruikers uitschakelen; het auditlog (logins, weigeringen, rolwijzigingen, instellingen, exports) |
 
 **Beveiliging:**
 - Het Graph client secret staat versleuteld in de database (Fernet, met een sleutel
   afgeleid van `DMARC_SECRET_KEY`). De API geeft het nooit terug, en het auditlog
   registreert alleen dát het gewijzigd is.
-- Sessiecookie: HttpOnly, Secure, SameSite=Lax, 8 uur geldig.
+- Het refresh token van een Entra-login staat versleuteld in de database (met een eigen
+  sleutel, afgeleid van `DMARC_SECRET_KEY`). Het wordt gewist bij uitloggen of intrekken.
+- Sessiecookie: HttpOnly, Secure, SameSite=Lax; de sessie zelf staat in de database.
 - CSRF-token op alle wijzigende verzoeken.
 - Strikte Content-Security-Policy, X-Frame-Options en HSTS.
 - CSV-cellen worden beschermd tegen formula-injectie.
 - XML-downloads gaan als bijlage met `nosniff`.
-- Secrets staan alleen in de environment.
+- Overige secrets (`DMARC_SECRET_KEY`, database-wachtwoord, het secret van de portal-app)
+  staan in `.env`.
 
 **Lokaal proberen zonder Entra ID:**
 
@@ -409,11 +440,13 @@ Secrets staan nooit in de code.
 - **`daily_stat`**: dagtotalen per domein en bron.
 - **`source_classification`**: legitiem, onbekend of misbruik per domein en bron.
 - **`app_user`**: Entra ID-gebruikers (aangemaakt bij de eerste login) en lokale
-  noodaccounts.
+  noodaccounts, met per Entra-gebruiker de laatste bevestiging en de laatste app-rollen.
 - **`audit_log`**: wie wat wanneer deed: logins, mislukte logins, classificaties,
   instellingen, exports en het inzien van RUF.
 - **`alert_state`**: welke problemen al gemeld zijn en of ze opgelost zijn.
 - **`alert_event`**: de meldingen en hun verzendstatus.
+- **`user_session`**: server-side sessies, met het versleutelde refresh token voor de
+  herbevestiging.
 - **`secret_setting`**: versleutelde, write-only secrets, zoals het Graph client secret.
 
 ## Testfixtures

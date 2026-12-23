@@ -29,11 +29,28 @@ class SecretStoreError(Exception):
     pass
 
 
-def _fernet(settings: Settings) -> Fernet:
+# Key-derivation labels. Never change an existing label: data encrypted with it would become unreadable.
+PURPOSE_SECRETS = b"dmarc-secret-store-v1:"
+PURPOSE_SESSION_TOKENS = b"dmarc-session-token-v1:"
+
+
+def _fernet(settings: Settings, purpose: bytes = PURPOSE_SECRETS) -> Fernet:
     if settings.secret_key is None or len(settings.secret_key.get_secret_value()) < 32:
         raise SecretStoreError("DMARC_SECRET_KEY must be set (at least 32 characters) to store secrets")
-    digest = hashlib.sha256(b"dmarc-secret-store-v1:" + settings.secret_key.get_secret_value().encode()).digest()
+    digest = hashlib.sha256(purpose + settings.secret_key.get_secret_value().encode()).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def encrypt(value: str, purpose: bytes, settings: Settings | None = None) -> bytes:
+    return _fernet(settings or get_settings(), purpose).encrypt(value.encode())
+
+
+def decrypt(token: bytes, purpose: bytes, settings: Settings | None = None) -> str | None:
+    """Plaintext, or None when the key changed or the data is damaged."""
+    try:
+        return _fernet(settings or get_settings(), purpose).decrypt(token).decode()
+    except (InvalidToken, SecretStoreError):
+        return None
 
 
 def set_secret(session: Session, key: str, value: str, user: str | None, settings: Settings | None = None) -> None:
