@@ -311,6 +311,28 @@ class User(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_login: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Entra users: when Entra ID last confirmed the role (login or session revalidation),
+    # and which app roles the last token carried.
+    role_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_token_roles: Mapped[list[str] | None] = mapped_column(JSONB)
+
+
+class UserSession(Base):
+    """Server-side portal session. The cookie only holds a random token; we store its SHA-256."""
+
+    __tablename__ = "user_session"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256(cookie token)
+    user_id: Mapped[int] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    validated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # last confirmation by Entra ID
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    refresh_token_enc: Mapped[bytes | None] = mapped_column(LargeBinary)  # Entra only, encrypted
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoke_reason: Mapped[str | None] = mapped_column(String(64))
+
+    __table_args__ = (Index("ix_user_session_user", "user_id"), Index("ix_user_session_expires", "expires_at"))
 
 
 class AuditLog(Base):
