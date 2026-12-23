@@ -220,7 +220,7 @@ def users(db: Session = Depends(get_db)):
         .group_by(m.UserSession.user_id)).all())
     return [{"id": u.id, "name": u.name, "email": u.email, "role": u.role, "is_local": u.is_local, "active": u.active,
              "role_source": "local account" if u.is_local else "Entra app role",
-             "role_confirmed_at": u.last_login if u.is_local else u.role_confirmed_at,
+             "role_confirmed_at": None if u.is_local else u.role_confirmed_at,
              "token_roles": None if u.is_local else (u.last_token_roles or []),
              "active_sessions": active_sessions.get(u.id, 0),
              "last_login": u.last_login, "locked": bool(u.locked_until and u.locked_until > now)}
