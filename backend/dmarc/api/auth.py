@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import secrets
 import time
 from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
@@ -21,6 +20,16 @@ from dmarc.config import Settings
 from dmarc.db.models import User
 
 from .deps import CurrentUser, audit, csrf_protect, current_user, get_db, get_settings_dep
+from .entra import GUID_RE, SCOPES, oidc_tenant
+from .sessions import (
+    NO_ROLE,
+    create_session,
+    current_session_row,
+    end_current_session,
+    revoke_user_sessions,
+    role_from_claims,
+    token_roles,
+)
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -38,17 +47,19 @@ def hash_password(password: str) -> str:
 # Session helpers
 # --------------------------------------------------------------------------------------
 
-def start_session(request: Request, user: User, settings: Settings) -> None:
-    request.session.clear()  # new session id/content after login (no fixation)
-    request.session["user"] = {
-        "id": user.id,
-        "exp": (datetime.now(UTC) + timedelta(hours=settings.session_hours)).timestamp(),
-    }
-    request.session["csrf"] = secrets.token_urlsafe(32)
-
-
 def oidc_enabled(settings: Settings) -> bool:
-    return bool(settings.oidc_client_id and settings.oidc_client_secret and (settings.oidc_tenant_id or settings.graph_tenant_id))
+    return bool(settings.oidc_client_id and settings.oidc_client_secret and oidc_tenant(settings))
+
+
+def validate_oidc_settings(settings: Settings) -> None:
+    """Fail fast on a configuration that would silently block every sign-in."""
+    if not oidc_enabled(settings):
+        return
+    tenant = oidc_tenant(settings)
+    if not GUID_RE.match(tenant or ""):
+        raise RuntimeError(
+            "DMARC_OIDC_TENANT_ID must be the Directory (tenant) ID as a GUID; it is compared with the "
+            "'tid' claim of the token, so a domain name would block every sign-in")
 
 
 def oidc_client(request: Request):
@@ -60,47 +71,70 @@ def setup_oauth(settings: Settings):
         return None
     from authlib.integrations.starlette_client import OAuth
 
-    tenant = settings.oidc_tenant_id or settings.graph_tenant_id
     oauth = OAuth()
     oauth.register(
         name="entra",
-        server_metadata_url=f"{settings.graph_authority_host.rstrip('/')}/{tenant}/v2.0/.well-known/openid-configuration",
+        server_metadata_url=f"{settings.graph_authority_host.rstrip('/')}/{oidc_tenant(settings)}/v2.0/.well-known/openid-configuration",
         client_id=settings.oidc_client_id,
         client_secret=settings.oidc_client_secret.get_secret_value(),
-        client_kwargs={"scope": "openid profile email", "code_challenge_method": "S256"},
+        # offline_access: a refresh token, used to re-confirm the app role without a redirect
+        client_kwargs={"scope": SCOPES, "code_challenge_method": "S256"},
     )
     return oauth
 
 
-def role_from_claims(claims: dict, settings: Settings) -> str | None:
-    roles = claims.get("roles") or []
-    if settings.oidc_admin_role in roles:
-        return "admin"
-    if settings.oidc_viewer_role in roles:
-        return "viewer"
-    return None
+class LoginDenied(Exception):
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
 
 
-def upsert_entra_user(db: Session, claims: dict, settings: Settings) -> User:
-    tenant = settings.oidc_tenant_id or settings.graph_tenant_id
-    if claims.get("tid") != tenant:
-        raise HTTPException(403, "account from another tenant")
-    role = role_from_claims(claims, settings)
-    if role is None:
-        raise HTTPException(403, "no DMARC role assigned to this account")
+def upsert_entra_user(db: Session, claims: dict, settings: Settings) -> tuple[User, str, list[str]]:
+    """Create/update the Entra user from a validated ID token. The role comes only from the app roles.
+
+    On denial a stored role is cleared and open sessions of that user are revoked, so a role that
+    was withdrawn in Entra ID cannot live on in another browser.
+    """
+    roles = token_roles(claims)
+    tenant = oidc_tenant(settings)
+    if not claims.get("tid") or not claims.get("oid"):
+        raise LoginDenied("invalid_token", "token without tenant or object id")
     subject = f"entra:{claims['tid']}:{claims['oid']}"
     user = db.scalars(select(User).where(User.subject == subject)).one_or_none()
+
+    def deny(reason: str, message: str) -> LoginDenied:
+        if user is not None:
+            if user.role != NO_ROLE and reason in ("no_role", "other_tenant"):
+                user.role = NO_ROLE
+            user.last_token_roles = roles
+            revoke_user_sessions(db, user.id, f"login_denied:{reason}")
+        return LoginDenied(reason, message)
+
+    if claims.get("tid") != tenant:
+        raise deny("other_tenant", "account from another tenant")
+    if user is not None and not user.active:
+        raise deny("disabled", "account disabled in the DMARC portal")
+    role = role_from_claims(claims, settings)
+    if role is None:
+        raise deny("no_role", "no DMARC role assigned to this account")
+    now = datetime.now(UTC)
     if user is None:
         user = User(subject=subject, role=role, is_local=False, active=True, failed_logins=0)
         db.add(user)
-    if not user.active:
-        raise HTTPException(403, "account disabled in the DMARC portal")
     user.email = (claims.get("email") or claims.get("preferred_username") or "")[:255] or None
     user.name = (claims.get("name") or "")[:255] or None
     user.role = role  # always follow the current app role assignment in Entra ID
-    user.last_login = datetime.now(UTC)
+    user.last_login = user.role_confirmed_at = now
+    user.last_token_roles = roles
     db.flush()
-    return user
+    return user, role, roles
+
+
+def _safe_next(value: str | None) -> str:
+    """Only same-site relative paths (no open redirects)."""
+    if not value or not value.startswith("/") or value.startswith("//") or "\\" in value or len(value) > 512:
+        return "/"
+    return value
 
 
 # --------------------------------------------------------------------------------------
@@ -113,10 +147,11 @@ def auth_config(settings: Settings = Depends(get_settings_dep)):
 
 
 @router.get("/auth/login")
-async def login(request: Request, settings: Settings = Depends(get_settings_dep)):
+async def login(request: Request, next: str | None = None, settings: Settings = Depends(get_settings_dep)):
     client = oidc_client(request)
     if client is None:
         raise HTTPException(404, "SSO is not configured")
+    request.session["next"] = _safe_next(next)
     return await client.authorize_redirect(request, f"{settings.public_url.rstrip('/')}/auth/callback")
 
 
@@ -126,23 +161,29 @@ async def callback(request: Request, db: Session = Depends(get_db), settings: Se
     if client is None:
         raise HTTPException(404, "SSO is not configured")
     if "error" in request.query_params:
-        log.warning("Entra ID sign-in error: %s", request.query_params.get("error_description"))
+        code = (request.query_params.get("error") or "error")[:64]
+        log.warning("Entra ID sign-in error: %s", code)
+        audit(db, request, None, "login_denied", via="entra", reason="entra_error", error=code)
         return RedirectResponse("/login?error=signin_failed", status_code=303)
     try:
-        token = await client.authorize_access_token(request)
-    except Exception as exc:  # state mismatch, invalid token, ...
-        log.warning("OIDC callback failed: %s", exc)
+        token = await client.authorize_access_token(request)  # checks state, PKCE, signature, nonce, aud, iss
+    except Exception as exc:
+        log.warning("OIDC callback failed: %s", type(exc).__name__)
+        audit(db, request, None, "login_denied", via="entra", reason="invalid_token", error=type(exc).__name__)
         return RedirectResponse("/login?error=signin_failed", status_code=303)
     claims = token.get("userinfo") or {}
+    who = claims.get("preferred_username") or claims.get("email")
     try:
-        user = upsert_entra_user(db, claims, settings)
-    except HTTPException as exc:
-        audit(db, request, claims.get("preferred_username"), "login_denied", detail=exc.detail)
+        user, role, roles = upsert_entra_user(db, claims, settings)
+    except LoginDenied as exc:
+        audit(db, request, who, "login_denied", via="entra", reason=exc.reason, token_roles=token_roles(claims))
         db.commit()
         return RedirectResponse("/login?error=no_access", status_code=303)
-    start_session(request, user, settings)
-    audit(db, request, user.email, "login", via="entra")
-    return RedirectResponse("/", status_code=303)
+    target = _safe_next(request.session.get("next"))
+    create_session(db, request, user, settings, refresh_token=token.get("refresh_token"))
+    audit(db, request, user.email, "login", via="entra", token_roles=roles, role=role,
+          refresh_token=bool(token.get("refresh_token")))
+    return RedirectResponse(target, status_code=303)
 
 
 class LocalLogin(BaseModel):
@@ -206,24 +247,20 @@ def local_login(body: LocalLogin, request: Request, db: Session = Depends(get_db
     if hasher.check_needs_rehash(user.password_hash):
         user.password_hash = hasher.hash(body.password)
     user.failed_logins, user.locked_until, user.last_login = 0, None, now
-    start_session(request, user, settings)
-    audit(db, request, user.name, "login", via="local")
+    create_session(db, request, user, settings)
+    audit(db, request, user.name, "login", via="local", role=user.role)
     return {"ok": True}
 
 
 @router.post("/auth/logout", dependencies=[Depends(csrf_protect)])
 def logout(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings_dep)):
-    data = request.session.get("user")
-    if data:
-        user = db.get(User, data["id"])
-        audit(db, request, user.email or user.name if user else None, "logout")
-        is_local = bool(user and user.is_local)
-    else:
-        is_local = True
-    request.session.clear()
-    if not is_local and oidc_enabled(settings):
-        tenant = settings.oidc_tenant_id or settings.graph_tenant_id
-        url = (f"{settings.graph_authority_host.rstrip('/')}/{tenant}/oauth2/v2.0/logout?"
+    row = current_session_row(db, request)
+    user = db.get(User, row.user_id) if row is not None else None
+    if user is not None:
+        audit(db, request, user.email or user.name, "logout")
+    end_current_session(db, request)
+    if user is not None and not user.is_local and oidc_enabled(settings):
+        url = (f"{settings.graph_authority_host.rstrip('/')}/{oidc_tenant(settings)}/oauth2/v2.0/logout?"
                + urlencode({"post_logout_redirect_uri": f"{settings.public_url.rstrip('/')}/auth/logged-out"}))
         return {"redirect": url}
     return {"redirect": "/login?logged_out=1"}

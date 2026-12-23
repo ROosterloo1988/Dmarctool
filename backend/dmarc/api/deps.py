@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -46,15 +45,21 @@ class CurrentUser:
         return self.email or self.name
 
 
+def get_entra(request: Request):
+    """Server-side Entra ID client for session revalidation (None when SSO is not configured)."""
+    state = request.app.state
+    if getattr(state, "entra", None) is None and state.oauth is not None:
+        from .entra import EntraTokenClient
+
+        state.entra = EntraTokenClient(state.settings)
+    return getattr(state, "entra", None)
+
+
 def current_user(request: Request, db: Session = Depends(get_db)) -> CurrentUser:
-    data = request.session.get("user")
-    if not data or data.get("exp", 0) < datetime.now(UTC).timestamp():
-        request.session.clear()
-        raise HTTPException(401, "not signed in")
-    user = db.get(User, data["id"])
-    if user is None or not user.active:
-        request.session.clear()
-        raise HTTPException(401, "account disabled")
+    """The signed-in user. Raises 401 with an X-Session-Status header (none/expired/reauth/revoked)."""
+    from .sessions import load_session
+
+    _, user = load_session(db, request, request.app.state.settings, get_entra(request), audit)
     return CurrentUser(user.id, user.name or user.email or user.subject, user.email, user.role, user.is_local)
 
 

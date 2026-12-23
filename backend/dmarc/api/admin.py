@@ -17,6 +17,7 @@ from dmarc.parsing.alignment import normalize_domain
 from dmarc.worker import JOBS, queue_job
 
 from .deps import CurrentUser, audit, csrf_protect, current_user, get_db, require_admin
+from .sessions import revoke_user_sessions
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_user), Depends(csrf_protect)])
 DOMAIN_RE = r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$"
@@ -213,8 +214,16 @@ class UserPatch(BaseModel):
 
 @router.get("/users", dependencies=[Depends(require_admin)])
 def users(db: Session = Depends(get_db)):
+    now = datetime.now(UTC)
+    active_sessions = dict(db.execute(
+        select(m.UserSession.user_id, func.count()).where(m.UserSession.revoked_at.is_(None), m.UserSession.expires_at > now)
+        .group_by(m.UserSession.user_id)).all())
     return [{"id": u.id, "name": u.name, "email": u.email, "role": u.role, "is_local": u.is_local, "active": u.active,
-             "last_login": u.last_login, "locked": bool(u.locked_until and u.locked_until > datetime.now(UTC))}
+             "role_source": "local account" if u.is_local else "Entra app role",
+             "role_confirmed_at": u.last_login if u.is_local else u.role_confirmed_at,
+             "token_roles": None if u.is_local else (u.last_token_roles or []),
+             "active_sessions": active_sessions.get(u.id, 0),
+             "last_login": u.last_login, "locked": bool(u.locked_until and u.locked_until > now)}
             for u in db.scalars(select(m.User).order_by(m.User.name))]
 
 
@@ -233,6 +242,9 @@ def update_user(uid: int, body: UserPatch, request: Request, db: Session = Depen
         setattr(u, k, v)
     if body.active:
         u.locked_until, u.failed_logins = None, 0
+    if body.active is False or body.role is not None:
+        changes["sessions_revoked"] = revoke_user_sessions(db, u.id, "disabled_by_admin" if body.active is False
+                                                           else "role_changed_by_admin")
     audit(db, request, user.label, "user_update", u.email or u.name, **changes)
     return {"id": u.id, "active": u.active, "role": u.role}
 
