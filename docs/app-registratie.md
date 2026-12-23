@@ -320,7 +320,7 @@ stuurt het verkeer via HTTP door naar de `api`-container op de Docker-host.
 | Listener | HTTPS 443, hostname `dmarc.example.com`, wildcard-certificaat (bij voorkeur uit Key Vault) |
 | Backend pool | Het privé-IP van de Docker-host |
 | Backend setting | HTTP, poort `8080`, *Override with new host name*: **nee** (de app moet `dmarc.example.com` als Host zien) |
-| Health probe | `GET /healthz`, verwacht 200 |
+| Health probe | `GET /healthz`, verwacht 200. Gebruik hier **niet** `?deep=1`; zie [bewaking.md](bewaking.md) voor een aparte probe |
 | Rewrite (optioneel) | De App Gateway zet zelf al `X-Forwarded-Proto` en `X-Forwarded-For`; de app vertrouwt die alleen van het subnet van de gateway |
 | Toegang | Alleen een privé-frontend-IP, of een WAF-/NSG-regel die alleen interne netwerken en de VPN toelaat |
 
