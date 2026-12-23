@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "mmdb-writer>=0.2"]
+dev = ["pytest>=8", "mmdb-writer>=0.2", "ruff>=0.6", "pip-audit>=2.7"]
 
 [project.scripts]
 dmarc = "dmarc.cli:main"
@@ -44,3 +44,15 @@ dmarc = ["senders.yaml", "static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 130
+
+[tool.ruff.lint]
+# Basic correctness only (pyflakes and the syntax/statement checks of pycodestyle).
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests import pytest fixtures by name from other test modules.
+"tests/*" = ["F401", "F811"]
