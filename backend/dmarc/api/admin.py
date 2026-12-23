@@ -456,3 +456,16 @@ def about_delete_token(request: Request, db: Session = Depends(get_db), user: Cu
     if delete_secret(db, "updates.github_token"):
         audit(db, request, user.label, "secret_delete", "updates.github_token")
     return _about(db, request.app.state.settings)
+
+
+# --------------------------------------------------------------------------------------
+# Failure reports: remove stored bodies (personal data)
+# --------------------------------------------------------------------------------------
+
+@router.post("/forensic/purge-bodies")
+def forensic_purge_bodies(request: Request, db: Session = Depends(get_db), user: CurrentUser = Depends(require_admin)):
+    from dmarc.storage import purge_ruf_bodies
+
+    removed = purge_ruf_bodies(db)
+    audit(db, request, user.label, "ruf_bodies_purged", None, removed=removed)
+    return {"removed": removed}

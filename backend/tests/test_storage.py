@@ -125,3 +125,46 @@ def test_purge(session, settings):
     session.commit()
     assert result == {"forensic_deleted": 1, "aggregate_deleted": 1}
     assert count(session, m.AggregateRecord) == 0 and count(session, m.AuthResult) == 0
+
+
+def test_forensic_body_is_not_stored_by_default(session, monkeypatch):
+    """Since 1.1.0 the body (personal data) is only kept when DMARC_RUF_STORE_BODY=true."""
+    from dmarc.config import Settings
+
+    monkeypatch.delenv("DMARC_RUF_STORE_BODY", raising=False)
+    default = Settings(_env_file=None)
+    assert default.ruf_store_body is False
+    ingest_email(session, fixture_bytes("ruf", "arf_full.eml"), settings=default)
+    session.commit()
+    assert session.scalars(select(m.ForensicReport)).one().original_body is None
+
+
+def test_forensic_body_stored_when_switched_on(session, monkeypatch):
+    from dmarc.config import Settings
+
+    monkeypatch.setenv("DMARC_RUF_STORE_BODY", "true")
+    on = Settings(_env_file=None)
+    assert on.ruf_store_body is True
+    ingest_email(session, fixture_bytes("ruf", "arf_phishing.eml"), settings=on)
+    session.commit()
+    assert session.scalars(select(m.ForensicReport)).one().original_body
+
+
+def test_purge_ruf_bodies_cli(session, sessions, settings, monkeypatch, capsys):
+    from dmarc import cli
+    from dmarc.storage import purge_ruf_bodies
+
+    settings.ruf_store_body = True
+    ingest_email(session, fixture_bytes("ruf", "arf_phishing.eml"), settings=settings)
+    session.commit()
+    monkeypatch.setattr("dmarc.db.session.make_sessionmaker", lambda engine=None: sessions)
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    assert cli.main(["ruf-purge-bodies"]) == 1
+    session.expire_all()
+    assert session.scalars(select(m.ForensicReport)).one().original_body
+    assert cli.main(["ruf-purge-bodies", "--yes"]) == 0
+    assert "Removed 1 stored bodies." in capsys.readouterr().out
+    session.expire_all()
+    assert session.scalars(select(m.ForensicReport)).one().original_body is None
+    assert session.scalars(select(m.AuditLog).where(m.AuditLog.action == "ruf_bodies_purged")).one().user == "cli"
+    assert purge_ruf_bodies(session) == 0

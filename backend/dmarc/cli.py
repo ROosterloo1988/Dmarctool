@@ -79,6 +79,23 @@ def cmd_purge(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ruf_purge_bodies(args: argparse.Namespace) -> int:
+    from dmarc.db.models import AuditLog
+    from dmarc.db.session import session_scope
+    from dmarc.storage import purge_ruf_bodies
+
+    if not args.yes:
+        answer = input("Remove the stored body of every failure report? Headers and analysis stay. [y/N] ")
+        if answer.strip().lower() not in ("y", "yes", "j", "ja"):
+            print("Stopped; nothing removed.")
+            return 1
+    with session_scope() as session:
+        removed = purge_ruf_bodies(session)
+        session.add(AuditLog(user="cli", action="ruf_bodies_purged", detail={"removed": removed}))
+    print(f"Removed {removed} stored bodies.")
+    return 0
+
+
 def cmd_domain(args: argparse.Namespace) -> int:
     from sqlalchemy import select
 
@@ -435,6 +452,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("purge", help="delete forensic/aggregate data past its retention period")
     p.set_defaults(func=cmd_purge)
+
+    p = sub.add_parser("ruf-purge-bodies", help="remove the stored body of every failure report (personal data)")
+    p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    p.set_defaults(func=cmd_ruf_purge_bodies)
 
     p = sub.add_parser("domain", help="list or add monitored domains")
     p.add_argument("action", choices=["list", "add"])

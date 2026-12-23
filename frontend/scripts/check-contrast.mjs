@@ -38,6 +38,7 @@ const pairs = [
   ["accent-ink", "accent", 4.5, "primary button"], ["info-ink", "tint-info", 4.5, "active navigation"],
   ["good-ink", "tint-good", 4.5, "status good"], ["warning-ink", "tint-warning", 4.5, "status warning"],
   ["serious-ink", "tint-serious", 4.5, "status serious"], ["critical-ink", "tint-critical", 4.5, "status critical"],
+  ["critical-ink", "tint-warning", 4.5, "danger button on a warning notice"],
   ["brand-ink", "surface", 4.5, "brand text"], ["brand-ink", "brand-tint", 4.5, "brand text on brand tint"],
   ["text", "brand-tint", 4.5, "text on brand tint"], ["brand-emboss", "brand-wax", 3, "logo: S on wax (graphic)"],
   ["brand-wax", "surface", 3, "logo against card (graphic)"], ["brand-wax", "bg", 3, "logo against page (graphic)"],

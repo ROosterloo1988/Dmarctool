@@ -525,6 +525,15 @@ def list_forensic(domain: str | None = None, ip: str | None = None, source: str 
         for x in rows]}
 
 
+@router.get("/forensic/storage", dependencies=[Depends(require_admin)])
+def forensic_storage(request: Request, db: Session = Depends(get_db)):
+    """Whether new reports keep the body, and how many stored bodies there are (all domains)."""
+    f = m.ForensicReport
+    return {"store_body": request.app.state.settings.ruf_store_body,
+            "bodies_stored": db.scalar(select(func.count()).select_from(f).where(f.original_body.is_not(None))),
+            "retention_days": request.app.state.settings.ruf_retention_days}
+
+
 @router.get("/forensic/campaigns", dependencies=[Depends(require_admin)])
 def forensic_campaigns(domain: str | None = None, db: Session = Depends(get_db)):
     """Failure reports grouped by source IP and subject: one row per campaign instead of per mail."""
