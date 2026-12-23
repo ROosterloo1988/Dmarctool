@@ -9,6 +9,19 @@ MINOR bij nieuwe functies, PATCH bij reparaties.
 elke versie onder **Actie nodig** wat de beheerder zelf moet doen (nieuwe `.env`-variabelen,
 stappen in Entra ID of Exchange), of "Geen".
 
+## [1.2.1] - 2026-12-23
+
+### Actie nodig
+- Geen. Wie zelf Python-pakketten bijwerkt: dat gaat nu met `uv lock` (docs/releases.md).
+
+### Gewijzigd
+- Python-afhankelijkheden staan vast in `backend/uv.lock` in plaats van
+  `backend/requirements*.lock`. Daardoor kan Dependabot de lockfile zelf bijwerken; het image
+  installeert nog steeds alleen vaste versies met hashes. CI controleert dat `uv.lock` bij
+  `pyproject.toml` past.
+- Dependabot bundelt minor- en patch-updates in één PR per ecosysteem en negeert hoofdversies
+  (onder andere PostgreSQL en Python), omdat die handwerk vragen.
+
 ## [1.2.0] - 2026-12-23
 
 ### Actie nodig

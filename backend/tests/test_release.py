@@ -55,3 +55,39 @@ def test_changelog_section_stops_at_next_version():
     assert release_check.changelog_section(text, "2.0.0") == "New things."
     assert release_check.changelog_section(text, "1.0.0") == "Old things."
     assert release_check.changelog_section(text, "3.0.0") is None
+
+
+# --- Dependencies: one lockfile, no unattended major upgrades ---------------------------------
+
+def _dependabot():
+    import yaml
+
+    return {(u["package-ecosystem"], u["directory"]): u for u in
+            yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())["updates"]}
+
+
+def _ignored(update, name):
+    return {t for rule in update.get("ignore", []) if rule["dependency-name"] in (name, "*")
+            for t in rule.get("update-types", [])}
+
+
+def test_dependabot_never_proposes_postgres_or_python_upgrades_that_need_manual_work():
+    d = _dependabot()
+    assert "version-update:semver-major" in _ignored(d[("docker-compose", "/")], "postgres")
+    py = _ignored(d[("docker", "/backend")], "python")
+    assert {"version-update:semver-major", "version-update:semver-minor"} <= py  # 3.12 -> 3.13 is "minor"
+    assert "version-update:semver-major" in _ignored(d[("npm", "/frontend")], "typescript")
+
+
+def test_dependabot_updates_the_uv_lockfile():
+    d = _dependabot()
+    assert ("uv", "/backend") in d and not any(eco == "pip" for eco, _ in d)
+    assert "version-update:semver-major" in _ignored(d[("uv", "/backend")], "fastapi")
+
+
+def test_image_installs_only_from_uv_lock():
+    dockerfile = (ROOT / "backend" / "Dockerfile").read_text()
+    assert "COPY backend/pyproject.toml backend/uv.lock" in dockerfile and "uv export --frozen" in dockerfile
+    assert dockerfile.count("pip install --require-hashes --no-deps") == 2
+    assert "ghcr.io/astral-sh/uv:" in dockerfile and "@sha256:" in dockerfile  # pinned
+    assert not list((ROOT / "backend").glob("requirements*.lock"))
