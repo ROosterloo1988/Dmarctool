@@ -63,3 +63,13 @@ export interface ReportRow {
 export interface Finding { check: string; severity: "error" | "warning" | "info" | "ok"; code: string; message: string; fix: string | null; detail: Record<string, unknown> }
 
 export interface SettingEntry { value: unknown; source: "database" | "environment"; default: unknown; label: string; updated_by: string | null; updated_at: string | null }
+
+export interface SecretStatus { stored: boolean; readable: boolean | null; updated_by: string | null; updated_at: string | null }
+
+export interface AboutInfo {
+  product: string; tagline: string; repo: string; current: string;
+  latest: string | null; available: boolean; tag: string | null; url: string | null; published_at: string | null;
+  notes: string | null; notes_truncated: boolean;
+  checked_at: string | null; last_error: string | null; last_error_at: string | null; check_pending: boolean;
+  check_enabled: boolean; notify_email: boolean; github_token: SecretStatus; update_command: string;
+}

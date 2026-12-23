@@ -212,6 +212,7 @@ tr.expanded td { background: var(--surface-2); }
 .alert-critical { background: var(--tint-critical); color: var(--critical-ink); border-color: transparent; }
 .alert-info { background: var(--tint-info); color: var(--info-ink); border-color: transparent; }
 .alert-good { background: var(--tint-good); color: var(--good-ink); border-color: transparent; }
+.alert-warning { background: var(--tint-warning); color: var(--warning-ink); border-color: transparent; }
 .muted { color: var(--text-2); }
 .small { font-size: 12.5px; }
 .pad { padding: 16px; }
@@ -281,3 +282,13 @@ tr.expanded td { background: var(--surface-2); }
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
 .modal { width: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 12px; }
 .modal p { margin: 0; }
+
+/* About / updates */
+.about-head { display: flex; flex-wrap: wrap; gap: 16px 40px; align-items: flex-end; }
+.about-version { font-size: var(--fs-lg); font-weight: 650; }
+.about-status { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.command { font-family: var(--font-mono); background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; user-select: all; }
+.release-notes { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--fs-sm); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; max-height: 420px; overflow: auto; margin: 8px 0 0; }
+.update-notice { display: flex; flex-direction: column; gap: 4px; margin: 12px 4px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: var(--fs-sm); text-decoration: none; }
+.update-notice:hover { background: var(--surface-2); text-decoration: none; }
+.update-notice .mono { color: var(--text-2); font-size: var(--fs-xs); }

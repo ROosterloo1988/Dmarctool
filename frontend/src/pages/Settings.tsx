@@ -4,7 +4,7 @@ import { api, del, patch, post, put } from "../api";
 import { Card, ErrorBox, Loading, Pill, PolicyPill } from "../components/ui";
 import { useApp } from "../context";
 import { ago, dateTime, num } from "../format";
-import type { SettingEntry } from "../types";
+import type { AboutInfo, SettingEntry } from "../types";
 
 type FieldType = "text" | "email" | "number" | "bool" | "list" | "select";
 
@@ -34,9 +34,10 @@ function SettingRow({ k, entry, type, help, options }: { k: string; entry: Setti
   useEffect(() => setValue(show(entry.value)), [entry.value]);
   const save = useMutation({
     mutationFn: (v: unknown) => put(`/api/settings/${k}`, { value: v }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["settings"] }); qc.invalidateQueries({ queryKey: ["graph"] }); },
+    onSuccess: () => { for (const key of ["settings", "graph", "about"]) qc.invalidateQueries({ queryKey: [key] }); },
   });
-  const reset = useMutation({ mutationFn: () => del(`/api/settings/${k}`), onSuccess: () => { qc.invalidateQueries({ queryKey: ["settings"] }); qc.invalidateQueries({ queryKey: ["graph"] }); } });
+  const reset = useMutation({ mutationFn: () => del(`/api/settings/${k}`),
+                              onSuccess: () => { for (const key of ["settings", "graph", "about"]) qc.invalidateQueries({ queryKey: [key] }); } });
   const submit = (e: FormEvent) => {
     e.preventDefault();
     save.mutate(type === "number" ? Number(value) : type === "bool" ? value === "true" : value);
@@ -237,6 +238,100 @@ function Domains() {
   );
 }
 
+function About({ settings }: { settings: Record<string, SettingEntry> }) {
+  const qc = useQueryClient();
+  const [token, setToken] = useState("");
+  const [copied, setCopied] = useState(false);
+  const q = useQuery({ queryKey: ["about"], queryFn: () => api<AboutInfo>("/api/about"),
+                       refetchInterval: (query) => (query.state.data?.check_pending ? 3000 : false) });
+  const set = (data: AboutInfo) => qc.setQueryData(["about"], data);
+  const check = useMutation({ mutationFn: () => post<AboutInfo>("/api/about/check"), onSuccess: set });
+  const save = useMutation({ mutationFn: () => put<AboutInfo>("/api/about/token", { value: token }),
+                             onSuccess: (d) => { setToken(""); set(d); } });
+  const remove = useMutation({ mutationFn: () => del<AboutInfo>("/api/about/token"), onSuccess: set });
+  useEffect(() => { if (window.location.hash === "#about") document.getElementById("about")?.scrollIntoView(); }, [q.isSuccess]);
+  if (q.isPending) return <Card title="About"><Loading /></Card>;
+  if (q.isError) return <ErrorBox error={q.error} />;
+  const a = q.data!;
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(a.update_command); setCopied(true); setTimeout(() => setCopied(false), 2000); }
+    catch { /* clipboard refused: the command is visible to copy by hand */ }
+  };
+
+  return (
+    <div id="about">
+      <Card title="About" actions={<button className="btn" onClick={() => check.mutate()} disabled={check.isPending || a.check_pending}>
+        {a.check_pending ? "Checking…" : "Check now"}</button>}>
+        <div className="about-head">
+          <div><div className="muted small">Running</div><div className="about-version">{a.product} {a.current}</div></div>
+          <div>
+            <div className="muted small">Latest release</div>
+            <div className="about-version">{a.latest ?? "–"}</div>
+          </div>
+          <div className="about-status">
+            {a.available ? <Pill tone="warning">update available</Pill>
+              : a.checked_at ? <Pill tone="good">up to date</Pill> : <Pill tone="info">not checked yet</Pill>}
+            <span className="muted small">
+              {a.checked_at ? <>Checked {ago(a.checked_at)}</> : a.check_enabled ? "The worker checks once a day." : "The daily check is off."}
+              {" · "}{a.repo}
+            </span>
+          </div>
+        </div>
+        {a.last_error && (
+          <div className="alert alert-warning" style={{ marginTop: 12 }}>
+            The last check failed {ago(a.last_error_at)}: {a.last_error.replace(/^UpdateCheckError: /, "")}
+          </div>
+        )}
+        {a.available && (
+          <div className="stack" style={{ marginTop: 16, gap: 10 }}>
+            <p style={{ margin: 0 }}>
+              To install {a.tag ?? a.latest}, run this on the server. It shows the release notes, makes a verified backup,
+              and rolls back automatically if the new version does not start.
+            </p>
+            <div className="row">
+              <code className="command">{a.update_command}</code>
+              <button className="btn" type="button" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+              {a.url && <a href={a.url} target="_blank" rel="noreferrer">Release on GitHub</a>}
+            </div>
+            {a.notes && (
+              <details open>
+                <summary>Release notes{a.published_at ? ` · ${dateTime(a.published_at)}` : ""}</summary>
+                <pre className="release-notes">{a.notes}</pre>
+                {a.notes_truncated && <span className="muted small">Shortened; the full text is on GitHub.</span>}
+              </details>
+            )}
+          </div>
+        )}
+        {check.isError && <div style={{ marginTop: 12 }}><ErrorBox error={check.error} /></div>}
+        <div className="stack" style={{ gap: 12, marginTop: 16 }}>
+          {settings["updates.check_enabled"] && <SettingRow k="updates.check_enabled" entry={settings["updates.check_enabled"]} type="bool"
+            help="Only reads the public releases list on api.github.com. Check now works also when this is off." />}
+          {settings["updates.notify_email"] && <SettingRow k="updates.notify_email" entry={settings["updates.notify_email"]} type="bool"
+            help="Once per new version, in the daily summary (needs notifications on)." />}
+          <form className="stack" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+            <label className="field" htmlFor="github-token"><span><strong style={{ color: "var(--text)" }}>GitHub token</strong> <span className="mono">updates.github_token</span></span></label>
+            {a.github_token.stored
+              ? <div className="row"><Pill tone="good">stored</Pill><span className="muted small">set by {a.github_token.updated_by ?? "?"} {ago(a.github_token.updated_at)} · it cannot be displayed again</span></div>
+              : <span className="muted small">Not needed while the repository is public.</span>}
+            <div className="row">
+              <input id="github-token" type="password" autoComplete="new-password" value={token} onChange={(e) => setToken(e.target.value)}
+                     placeholder="Fine-grained token, read-only access to Contents" style={{ minWidth: 340 }} />
+              <button className="btn btn-primary" type="submit" disabled={!token.trim() || save.isPending}>{a.github_token.stored ? "Replace" : "Save"}</button>
+              {a.github_token.stored && <button className="btn btn-ghost btn-danger" type="button" disabled={remove.isPending}
+                onClick={() => confirm("Remove the stored GitHub token?") && remove.mutate()}>Remove</button>}
+            </div>
+            {save.isError && <ErrorBox error={save.error} />}
+          </form>
+          <p className="muted small" style={{ margin: 0 }}>
+            The portal only checks for updates. Installing is done on the server with <span className="mono">sudo signet update</span>;
+            no container can update itself (docs/updaten.md).
+          </p>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
 export function Settings() {
   const q = useQuery({ queryKey: ["settings"], queryFn: () => api<Record<string, SettingEntry>>("/api/settings") });
   return (
@@ -252,6 +347,7 @@ export function Settings() {
         )}
       </Card>
       {q.data && <Notifications settings={q.data} />}
+      {q.data && <About settings={q.data} />}
     </>
   );
 }
