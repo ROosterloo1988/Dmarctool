@@ -64,6 +64,10 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     from alembic import command
     from alembic.config import Config
 
+    if args.create_database:
+        from dmarc.db.session import create_database_if_missing
+
+        print("database created" if create_database_if_missing() else "database exists")
     cfg = Config(str(Path(__file__).resolve().parent.parent / "alembic.ini"))
     cfg.set_main_option("script_location", str(Path(__file__).resolve().parent / "migrations"))
     command.upgrade(cfg, args.revision)
@@ -98,16 +102,11 @@ def cmd_ruf_purge_bodies(args: argparse.Namespace) -> int:
 
 def cmd_worker_health(args: argparse.Namespace) -> int:
     """Container healthcheck: the worker loop has signed in recently."""
-    from dmarc.worker import heartbeat_age_seconds
+    from dmarc.worker import worker_healthy
 
-    settings = get_settings()
-    age = heartbeat_age_seconds(settings)
-    limit = settings.worker_stale_minutes * 60
-    if age is None:
-        print("worker: no heartbeat yet")
-        return 1
-    print(f"worker: last heartbeat {int(age)}s ago (limit {limit}s)")
-    return 0 if age <= limit else 1
+    ok, text = worker_healthy(get_settings())
+    print(text)
+    return 0 if ok else 1
 
 
 def cmd_domain(args: argparse.Namespace) -> int:
@@ -173,6 +172,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
     from dmarc.db.session import get_engine
     from dmarc.worker import Worker
 
+    if args.health_port:
+        from dmarc.worker import serve_health
+
+        serve_health(get_settings(), args.health_port)
     Worker(get_engine()).serve()
     return 0
 
@@ -445,9 +448,7 @@ def _iter_files(paths: list[str]):
             yield p
 
 
-def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    get_settings()
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="dmarc")
     parser.add_argument("--version", action="version", version=f"{PRODUCT_NAME} {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -462,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("migrate", help="apply database migrations")
     p.add_argument("revision", nargs="?", default="head")
+    p.add_argument("--create-database", action="store_true",
+                   help="first create the database if it does not exist (Azure: the identity becomes its owner)")
     p.set_defaults(func=cmd_migrate)
 
     p = sub.add_parser("purge", help="delete forensic/aggregate data past its retention period")
@@ -494,6 +497,9 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_queue)
 
     p = sub.add_parser("worker", help="run the background worker (scheduled fetch + purge)")
+    p.add_argument("--health-port", type=int, default=0,
+                   help="also answer GET /healthz on this port: 200 while the heartbeat is fresh, else 503 "
+                        "(for platforms without exec healthchecks, such as Azure Container Apps)")
     p.set_defaults(func=cmd_worker)
 
     p = sub.add_parser("graph-check", help="verify the app registration and mailbox access")
@@ -549,8 +555,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--forwarded-allow-ips", default=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"),
                    help="proxies whose X-Forwarded-* headers are trusted (the Application Gateway subnet)")
     p.set_defaults(func=cmd_api)
+    return parser
 
-    args = parser.parse_args(argv)
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    get_settings()
+    args = build_parser().parse_args(argv)
     return args.func(args)
 
 

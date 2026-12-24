@@ -1,4 +1,6 @@
-"""`dmarc identity-check`: test both managed-identity connections step by step.
+"""`dmarc identity-check`: test the managed-identity connections step by step.
+
+Works on an Azure VM (IMDS) and in Azure Container Apps (identity endpoint).
 
 Never prints a token: only non-secret facts (app ID, object ID, audience, expiry).
 """
@@ -14,9 +16,11 @@ from dmarc.config import Settings
 from dmarc.identity import (
     ASSERTION_TYPE,
     GRAPH_RESOURCE,
+    POSTGRES_RESOURCE,
     TOKEN_EXCHANGE_AUDIENCE,
     IdentityError,
     ManagedIdentityToken,
+    on_container_apps,
     probe_imds,
     token_facts,
 )
@@ -51,13 +55,32 @@ def run_identity_check(session, settings: Settings, other_mailbox: str | None = 
     steps: list[Step] = []
     http = http or httpx.Client(timeout=15)
 
-    # 1. IMDS
-    try:
-        vm = probe_imds(imds_http)
-        steps.append(Step("IMDS", True, f"reachable (VM {vm.get('vm_name')}, {vm.get('location')})"))
-    except IdentityError as exc:
-        steps.append(Step("IMDS", False, str(exc)))
-        return steps
+    # 1. Where the tokens come from
+    if on_container_apps():
+        import os
+
+        app = os.environ.get("CONTAINER_APP_NAME") or "?"
+        steps.append(Step("Platform", True, f"Azure Container Apps (app {app}): tokens from the identity endpoint"))
+    else:
+        try:
+            vm = probe_imds(imds_http)
+            steps.append(Step("IMDS", True, f"reachable (VM {vm.get('vm_name')}, {vm.get('location')})"))
+        except IdentityError as exc:
+            steps.append(Step("IMDS", False, str(exc)))
+            return steps
+
+    # 1b. Database
+    if settings.database_auth != "managed_identity":
+        steps.append(Step("Database identity", None, "not used (DMARC_DATABASE_AUTH=password)"))
+    else:
+        try:
+            facts = token_facts(ManagedIdentityToken(settings.database_managed_identity_client_id,
+                                                     POSTGRES_RESOURCE, imds_http).token())
+            steps.append(Step("Database identity", True,
+                              f"client ID {settings.database_managed_identity_client_id}, object ID "
+                              f"{facts.object_id}; signed in to PostgreSQL with it (this check reads the database)"))
+        except IdentityError as exc:
+            steps.append(Step("Database identity", False, str(exc)))
 
     # 2. Mailbox (Graph, app-only)
     creds = graph_credentials(session, settings)

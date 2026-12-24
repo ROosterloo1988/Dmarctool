@@ -1,6 +1,7 @@
 """Application settings, read from environment variables (prefix ``DMARC_``)."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -10,6 +11,15 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="DMARC_", env_file=".env", extra="ignore")
 
     database_url: str = "postgresql+psycopg://dmarc:dmarc@localhost:5432/dmarc"
+    # How Signet signs in to PostgreSQL. password: the password is in database_url.
+    # managed_identity: Azure Database for PostgreSQL with Entra authentication; the user in
+    # database_url is the identity's name, and the password is a token, fetched per new connection.
+    database_auth: Literal["password", "managed_identity"] = "password"
+    database_managed_identity_client_id: str | None = None
+
+    # Where Signet runs: compose (Docker Compose on a VM) or containerapps (Azure Container Apps).
+    # Only changes texts, such as how to install an update.
+    deployment: Literal["compose", "containerapps"] = "compose"
 
     # --- Archive / payload safety limits -------------------------------------------------
     max_message_bytes: int = 50 * 1024 * 1024  # raw e-mail size we are willing to handle

@@ -49,7 +49,7 @@ def test_all_good(session, configured):
     seen = []
     steps = run_identity_check(session, configured, other_mailbox="ceo@example.com", imds_http=FakeImds(),
                                http=entra(seen=seen), graph_http=graph)
-    assert names(steps) == [("IMDS", True), ("Mailbox identity token", True), ("Mailbox access", True),
+    assert names(steps) == [("IMDS", True), ("Database identity", None), ("Mailbox identity token", True), ("Mailbox access", True),
                             ("Restriction", True), ("Portal identity token", True), ("Sign-in metadata", True),
                             ("Federated credential", True)]
     text = " ".join(s.detail for s in steps)
@@ -81,4 +81,4 @@ def test_mailbox_without_exchange_rights(session, configured):
 
 def test_secret_modes_are_reported_as_not_used(session, settings):
     steps = run_identity_check(session, settings, imds_http=FakeImds(), http=entra())
-    assert [s.ok for s in steps] == [True, None, None]
+    assert [s.ok for s in steps] == [True, None, None, None]

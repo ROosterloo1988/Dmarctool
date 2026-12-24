@@ -1,5 +1,9 @@
 # Signet: overstappen op managed identities
 
+> Dit document gaat over de **VM-installatie**. Installeer je in Azure Container Apps, volg dan
+> [azure-container-apps.md](azure-container-apps.md): daar zijn de identities vanaf het begin
+> ingericht.
+
 Na deze overstap staan er geen client secrets en geen certificaten meer op de server. Er zijn
 twee koppelingen, elk met een eigen **user-assigned managed identity** die aan de VM hangt.
 

@@ -458,15 +458,17 @@ def graph_test(request: Request, db: Session = Depends(get_db), user: CurrentUse
 
 
 # --------------------------------------------------------------------------------------
-# About and updates (read-only check; installing is `sudo signet update` on the host)
+# About and updates (read-only check; installing is done outside the portal: updates.update_command)
 # --------------------------------------------------------------------------------------
 
 def _about(db: Session, settings) -> dict[str, Any]:
     from dmarc.branding import PRODUCT_NAME, TAGLINE
     from dmarc.secrets_store import secret_status
-    from dmarc.updates import update_status
+    from dmarc.updates import update_command, update_status
 
     values = appsettings.get_all(db, settings)
+    status = update_status(db)
+    latest = status["latest"] if status["available"] else None
     return {
         "product": PRODUCT_NAME,
         "tagline": TAGLINE,
@@ -474,8 +476,9 @@ def _about(db: Session, settings) -> dict[str, Any]:
         "check_enabled": bool(values["updates.check_enabled"]["value"]),
         "notify_email": bool(values["updates.notify_email"]["value"]),
         "github_token": secret_status(db, "updates.github_token", settings),
-        "update_command": "sudo signet update",
-        **update_status(db),
+        "deployment": settings.deployment,
+        "update_command": update_command(settings, latest),
+        **status,
     }
 
 
